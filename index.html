@@ -40,6 +40,8 @@
     let lives = 3;
     let gameOver = false;
     let spawnTimer = 0;
+    let lastShotTime = 0;
+    const SHOOT_COOLDOWN = 250; // milliseconds between shots (4 shots/sec)
     const keys = {};
 
     // Simple background stars
@@ -69,7 +71,10 @@
     });
 
     function shoot() {
-      // Branch 3 (fix/bullet-cooldown) will add a cooldown check here
+      const now = Date.now();
+      if (now - lastShotTime < SHOOT_COOLDOWN) return;
+      lastShotTime = now;
+
       bullets.push({
         x: player.x - 2,
         y: player.y - 24,
@@ -97,6 +102,7 @@
       score = 0;
       lives = 3;
       spawnTimer = 0;
+      lastShotTime = 0;
       player.x = canvas.width / 2;
       gameOver = false;
     }
@@ -113,7 +119,7 @@
       if (player.x < halfW) player.x = halfW;
       if (player.x > canvas.width - halfW) player.x = canvas.width - halfW;
 
-      // Intentionally has no cooldown yet (fixed in Branch 3)
+      // Cooldown is enforced inside shoot()
       if (keys["Space"]) shoot();
 
       // Move lasers upward and remove off-screen ones
