@@ -35,6 +35,11 @@
     // 1. Game State
     const player = { x: canvas.width / 2, y: canvas.height - 60, width: 36, height: 36, speed: 6 };
     let bullets = [];
+    let meteors = [];
+    let score = 0;
+    let lives = 3;
+    let gameOver = false;
+    let spawnTimer = 0;
     const keys = {};
 
     // Simple background stars
@@ -48,6 +53,7 @@
     window.addEventListener("keydown", (e) => {
       if (["ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
       keys[e.code] = true;
+      if (gameOver && e.code === "KeyR") restartGame();
     });
 
     window.addEventListener("keyup", (e) => {
@@ -55,7 +61,11 @@
     });
 
     canvas.addEventListener("pointerdown", () => {
-      shoot();
+      if (gameOver) {
+        restartGame();
+      } else {
+        shoot();
+      }
     });
 
     function shoot() {
@@ -69,8 +79,32 @@
       });
     }
 
+    function spawnMeteor() {
+      const radius = 26;
+      meteors.push({
+        x: radius + Math.random() * (canvas.width - radius * 2),
+        y: -radius,
+        radius,
+        vx: (Math.random() - 0.5) * 1.5,
+        vy: 1.8 + Math.random() * 1.4,
+        size: "large"
+      });
+    }
+
+    function restartGame() {
+      bullets = [];
+      meteors = [];
+      score = 0;
+      lives = 3;
+      spawnTimer = 0;
+      player.x = canvas.width / 2;
+      gameOver = false;
+    }
+
     // 3. Update Logic (60 times per second)
     function update() {
+      if (gameOver) return;
+
       if (keys["ArrowLeft"] || keys["KeyA"]) player.x -= player.speed;
       if (keys["ArrowRight"] || keys["KeyD"]) player.x += player.speed;
 
@@ -85,6 +119,64 @@
       // Move lasers upward and remove off-screen ones
       bullets.forEach((b) => (b.y -= b.speed));
       bullets = bullets.filter((b) => b.y + b.height > 0);
+
+      // Spawn a large meteor roughly every 1 second
+      spawnTimer++;
+      if (spawnTimer >= 60) {
+        spawnMeteor();
+        spawnTimer = 0;
+      }
+
+      // Move meteors and bounce them off left/right edges
+      meteors.forEach((m) => {
+        m.x += m.vx;
+        m.y += m.vy;
+        if (m.x - m.radius < 0 || m.x + m.radius > canvas.width) {
+          m.vx *= -1;
+        }
+      });
+
+      // Remove meteors that fall past the bottom
+      meteors = meteors.filter((m) => m.y - m.radius < canvas.height);
+
+      // Check collisions (iterate backwards so removing items is safe)
+      for (let i = meteors.length - 1; i >= 0; i--) {
+        const m = meteors[i];
+        let hitByBullet = false;
+
+        for (let j = bullets.length - 1; j >= 0; j--) {
+          const b = bullets[j];
+          const dist = Math.hypot(b.x + b.width / 2 - m.x, b.y + b.height / 2 - m.y);
+          if (dist < m.radius + 4) {
+            bullets.splice(j, 1);
+            hitByBullet = true;
+            break;
+          }
+        }
+
+        if (hitByBullet) {
+          meteors.splice(i, 1);
+          if (m.size === "large") {
+            score += 10;
+            // Split into 2 smaller rocks drifting apart
+            meteors.push(
+              { x: m.x - 10, y: m.y, radius: 13, vx: -2, vy: m.vy + 0.6, size: "small" },
+              { x: m.x + 10, y: m.y, radius: 13, vx: 2, vy: m.vy + 0.6, size: "small" }
+            );
+          } else {
+            score += 20;
+          }
+          continue;
+        }
+
+        // Check meteor hitting player ship
+        const playerDist = Math.hypot(player.x - m.x, player.y - m.y);
+        if (playerDist < m.radius + 16) {
+          meteors.splice(i, 1);
+          lives -= 1;
+          if (lives <= 0) gameOver = true;
+        }
+      }
     }
 
     // 4. Draw Everything
@@ -99,6 +191,20 @@
       ctx.fillStyle = "#38bdf8";
       bullets.forEach((b) => ctx.fillRect(b.x, b.y, b.width, b.height));
 
+      // Draw meteors
+      meteors.forEach((m) => {
+        ctx.fillStyle = m.size === "large" ? "#94a3b8" : "#cbd5e1";
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Simple crater detail
+        ctx.fillStyle = "#64748b";
+        ctx.beginPath();
+        ctx.arc(m.x - m.radius * 0.25, m.y - m.radius * 0.2, m.radius * 0.28, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
       // Draw player ship (triangle)
       ctx.fillStyle = "#f8fafc";
       ctx.beginPath();
@@ -107,6 +213,34 @@
       ctx.lineTo(player.x + 18, player.y + 16);
       ctx.closePath();
       ctx.fill();
+
+      // Draw Score and Lives HUD
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "bold 18px sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(`Score: ${score}`, 16, 30);
+
+      ctx.textAlign = "right";
+      ctx.fillText(`Lives: ${lives}`, canvas.width - 16, 30);
+
+      // Draw Game Over screen
+      if (gameOver) {
+        ctx.fillStyle = "rgba(2, 3, 10, 0.75)";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.fillStyle = "#f87171";
+        ctx.font = "bold 36px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("GAME OVER", canvas.width / 2, canvas.height / 2 - 20);
+
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "20px sans-serif";
+        ctx.fillText(`Final Score: ${score}`, canvas.width / 2, canvas.height / 2 + 20);
+
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "16px sans-serif";
+        ctx.fillText("Press R or Tap to Restart", canvas.width / 2, canvas.height / 2 + 56);
+      }
     }
 
     // 5. Main Game Loop
