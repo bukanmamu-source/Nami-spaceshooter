@@ -138,7 +138,7 @@
       };
     });
 
-    // 3. Controls
+    // 3. Controls (Mouse Hover + Left-Click Shoot + Keyboard + Touch)
     window.addEventListener("keydown", (e) => {
       if (["ArrowLeft", "ArrowRight", "Space", "Enter"].includes(e.code)) e.preventDefault();
       keys[e.code] = true;
@@ -163,10 +163,7 @@
       };
     }
 
-    function isInsideRect(pt, r) {
-      return pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h;
-    }
-
+    // Move ship with mouse hover (or touch drag)
     canvas.addEventListener("pointermove", (e) => {
       if (gameState !== "playing") return;
       const pt = getCanvasCoords(e);
@@ -175,6 +172,7 @@
       }
     });
 
+    // Left-click (button === 0) shoots on mouse; tap shoots on touch
     canvas.addEventListener("pointerdown", (e) => {
       const pt = getCanvasCoords(e);
 
@@ -207,7 +205,7 @@
 
       // Playing state
       if (e.pointerType === "mouse") {
-        player.x = pt.x;
+        player.x = getCanvasX(e);
         if (e.button === 0) {
           leftClickFiring = true;
           shoot();
@@ -311,6 +309,22 @@
       }
     }
 
+    function restartGame() {
+      bullets = [];
+      meteors = [];
+      particles = [];
+      score = 0;
+      lives = 3;
+      spawnTimer = 0;
+      shakeTimer = 0;
+      lastShotTime = 0;
+      leftClickFiring = false;
+      touchActive = false;
+      player.x = canvas.width / 2;
+      player.invulnTimer = 0;
+      gameOver = false;
+    }
+
     // 5. Update Logic (60 FPS)
     function update() {
       frameCount++;
@@ -355,6 +369,7 @@
       if (player.x < halfW) player.x = halfW;
       if (player.x > canvas.width - halfW) player.x = canvas.width - halfW;
 
+      // Fire with cooldown on Space, left-click hold, or touch drag
       if (keys["Space"] || leftClickFiring || touchActive) shoot();
 
       bullets.forEach((b) => (b.y -= b.speed));
