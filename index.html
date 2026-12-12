@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Space Shooter v2</title>
+  <title>Nebula Striker</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      background: #02030a;
+      background: #06020d;
       display: flex;
       justify-content: center;
       align-items: center;
@@ -18,10 +18,10 @@
       overflow: hidden;
     }
     canvas {
-      background: radial-gradient(circle at 50% 20%, #0f172a 0%, #050814 100%);
-      border: 2px solid #1e293b;
+      background: radial-gradient(circle at 50% 25%, #1e0a3c 0%, #090314 100%);
+      border: 2px solid #9333ea;
       border-radius: 10px;
-      box-shadow: 0 0 30px rgba(56, 189, 248, 0.15);
+      box-shadow: 0 0 32px rgba(192, 38, 211, 0.35);
       max-width: 100vw;
       max-height: 100vh;
       cursor: crosshair;
@@ -35,7 +35,7 @@
     const canvas = document.getElementById("game");
     const ctx = canvas.getContext("2d");
 
-    // 1. Retro Web Audio Synth (no external files needed)
+    // 1. Retro Web Audio Synth
     let audioCtx = null;
     function playSound(type) {
       try {
@@ -49,16 +49,16 @@
 
         if (type === "shoot") {
           osc.type = "triangle";
-          osc.frequency.setValueAtTime(740, now);
-          osc.frequency.exponentialRampToValueAtTime(220, now + 0.08);
+          osc.frequency.setValueAtTime(760, now);
+          osc.frequency.exponentialRampToValueAtTime(240, now + 0.08);
           gain.gain.setValueAtTime(0.1, now);
           gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
           osc.start(now);
           osc.stop(now + 0.08);
         } else if (type === "explode") {
           osc.type = "sawtooth";
-          osc.frequency.setValueAtTime(170, now);
-          osc.frequency.exponentialRampToValueAtTime(40, now + 0.16);
+          osc.frequency.setValueAtTime(175, now);
+          osc.frequency.exponentialRampToValueAtTime(42, now + 0.16);
           gain.gain.setValueAtTime(0.14, now);
           gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
           osc.start(now);
@@ -71,11 +71,31 @@
           gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
           osc.start(now);
           osc.stop(now + 0.24);
+        } else if (type === "start") {
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(330, now);
+          osc.frequency.exponentialRampToValueAtTime(660, now + 0.18);
+          gain.gain.setValueAtTime(0.12, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+          osc.start(now);
+          osc.stop(now + 0.18);
         }
       } catch (_) {}
     }
 
-    // 2. Game State
+    // 2. Game State & Screen Modes ("loading" -> "title" -> "playing" -> "gameover")
+    let gameState = "loading";
+    let loadProgress = 0;
+    let frameCount = 0;
+    let showHighScoresModal = false;
+
+    const tips = [
+      "TIP: Large meteors split into 2 fast fragments!",
+      "TIP: Move with Mouse or A/D, Left-Click or Space to fire!",
+      "TIP: Small meteor fragments award double points (+20)!"
+    ];
+    const activeTip = tips[Math.floor(Math.random() * tips.length)];
+
     const player = {
       x: canvas.width / 2,
       y: canvas.height - 64,
@@ -90,95 +110,148 @@
     let particles = [];
     let score = 0;
     let highScore = 0;
-    try { highScore = Number(localStorage.getItem("spaceShooterHighScore") || 0); } catch (_) {}
+    try { highScore = Number(localStorage.getItem("nebulaStrikerHighScore") || 0); } catch (_) {}
     let lives = 3;
-    let gameOver = false;
     let spawnTimer = 0;
     let shakeTimer = 0;
     let lastShotTime = 0;
-    const SHOOT_COOLDOWN = 220; // milliseconds between shots
+    const SHOOT_COOLDOWN = 220;
 
     const keys = {};
-    let rightClickFiring = false;
+    let leftClickFiring = false;
     let touchActive = false;
 
-    // Scrolling parallax starfield
-    const stars = Array.from({ length: 65 }, () => {
+    // UI Button bounds on Title Screen
+    const startBtn = { x: canvas.width / 2 - 110, y: 390, w: 220, h: 46 };
+    const highScoreBtn = { x: canvas.width / 2 - 90, y: 448, w: 180, h: 32 };
+
+    // Scrolling purple/white parallax starfield
+    const stars = Array.from({ length: 70 }, () => {
       const layer = Math.random() < 0.35 ? 2 : 1;
       return {
         x: Math.random() * canvas.width,
         y: Math.random() * canvas.height,
-        size: layer === 2 ? 2.2 : 1.2,
-        speed: layer === 2 ? 1.8 : 0.7,
-        alpha: layer === 2 ? 0.85 : 0.4
+        size: layer === 2 ? 2.4 : 1.3,
+        speed: layer === 2 ? 2.1 : 0.8,
+        color: Math.random() < 0.4 ? "#e879f9" : "#f3e8ff",
+        alpha: layer === 2 ? 0.9 : 0.45
       };
     });
 
-    // 3. Controls (Mouse Hover + Right-Click Shoot + Keyboard + Touch)
+    // 3. Controls
     window.addEventListener("keydown", (e) => {
-      if (["ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
+      if (["ArrowLeft", "ArrowRight", "Space", "Enter"].includes(e.code)) e.preventDefault();
       keys[e.code] = true;
-      if (gameOver && (e.code === "KeyR" || e.code === "Space")) restartGame();
+
+      if (gameState === "title" && (e.code === "Space" || e.code === "Enter")) {
+        if (showHighScoresModal) showHighScoresModal = false;
+        else startNewGame();
+      } else if (gameState === "gameover" && (e.code === "KeyR" || e.code === "Space")) {
+        startNewGame();
+      }
     });
 
     window.addEventListener("keyup", (e) => {
       keys[e.code] = false;
     });
 
-    function getCanvasX(e) {
+    function getCanvasCoords(e) {
       const rect = canvas.getBoundingClientRect();
-      return ((e.clientX - rect.left) / rect.width) * canvas.width;
+      return {
+        x: ((e.clientX - rect.left) / rect.width) * canvas.width,
+        y: ((e.clientY - rect.top) / rect.height) * canvas.height
+      };
     }
 
-    // Stop the browser's right-click menu from popping up over the game
-    canvas.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-    });
+    function isInsideRect(pt, r) {
+      return pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h;
+    }
 
-    // Move ship with mouse hover (or touch drag)
     canvas.addEventListener("pointermove", (e) => {
-      if (gameOver) return;
+      if (gameState !== "playing") return;
+      const pt = getCanvasCoords(e);
       if (e.pointerType === "mouse" || touchActive) {
-        player.x = getCanvasX(e);
+        player.x = pt.x;
       }
     });
 
-    // Right-click (button === 2) shoots on mouse; tap shoots on touch
     canvas.addEventListener("pointerdown", (e) => {
-      if (gameOver) {
-        restartGame();
+      const pt = getCanvasCoords(e);
+
+      if (gameState === "loading") {
+        // Allow tapping to finish loading immediately
+        loadProgress = 100;
+        gameState = "title";
         return;
       }
 
+      if (gameState === "title") {
+        if (showHighScoresModal) {
+          showHighScoresModal = false;
+          return;
+        }
+        if (isInsideRect(pt, highScoreBtn)) {
+          showHighScoresModal = true;
+          return;
+        }
+        if (isInsideRect(pt, startBtn) || e.button === 0) {
+          startNewGame();
+        }
+        return;
+      }
+
+      if (gameState === "gameover") {
+        startNewGame();
+        return;
+      }
+
+      // Playing state
       if (e.pointerType === "mouse") {
-        player.x = getCanvasX(e);
-        if (e.button === 2) {
-          rightClickFiring = true;
+        player.x = pt.x;
+        if (e.button === 0) {
+          leftClickFiring = true;
           shoot();
         }
       } else {
         touchActive = true;
-        player.x = getCanvasX(e);
+        player.x = pt.x;
         shoot();
       }
     });
 
     window.addEventListener("pointerup", (e) => {
-      if (e.button === 2) rightClickFiring = false;
+      if (e.button === 0) leftClickFiring = false;
       touchActive = false;
     });
 
     window.addEventListener("pointercancel", () => {
-      rightClickFiring = false;
+      leftClickFiring = false;
       touchActive = false;
     });
 
     window.addEventListener("blur", () => {
-      rightClickFiring = false;
+      leftClickFiring = false;
       touchActive = false;
     });
 
-    // 4. Spawners & Helpers
+    // 4. Game Actions & Spawners
+    function startNewGame() {
+      bullets = [];
+      meteors = [];
+      particles = [];
+      score = 0;
+      lives = 3;
+      spawnTimer = 0;
+      shakeTimer = 0;
+      lastShotTime = 0;
+      leftClickFiring = false;
+      touchActive = false;
+      player.x = canvas.width / 2;
+      player.invulnTimer = 0;
+      gameState = "playing";
+      playSound("start");
+    }
+
     function shoot() {
       const now = Date.now();
       if (now - lastShotTime < SHOOT_COOLDOWN) return;
@@ -234,31 +307,18 @@
     function updateHighScore() {
       if (score > highScore) {
         highScore = score;
-        try { localStorage.setItem("spaceShooterHighScore", String(highScore)); } catch (_) {}
+        try { localStorage.setItem("nebulaStrikerHighScore", String(highScore)); } catch (_) {}
       }
-    }
-
-    function restartGame() {
-      bullets = [];
-      meteors = [];
-      particles = [];
-      score = 0;
-      lives = 3;
-      spawnTimer = 0;
-      shakeTimer = 0;
-      lastShotTime = 0;
-      rightClickFiring = false;
-      touchActive = false;
-      player.x = canvas.width / 2;
-      player.invulnTimer = 0;
-      gameOver = false;
     }
 
     // 5. Update Logic (60 FPS)
     function update() {
-      // Always animate stars and particles
+      frameCount++;
+
+      // Scroll stars faster during loading/title for hyper-speed feel
+      const starMultiplier = gameState === "playing" ? 1 : 2.2;
       stars.forEach((s) => {
-        s.y += s.speed;
+        s.y += s.speed * starMultiplier;
         if (s.y > canvas.height) {
           s.y = -4;
           s.x = Math.random() * canvas.width;
@@ -273,26 +333,33 @@
       particles = particles.filter((p) => p.life > 0);
 
       if (shakeTimer > 0) shakeTimer--;
-      if (gameOver) return;
+
+      // Loading screen progress bar animation
+      if (gameState === "loading") {
+        loadProgress += 1.25;
+        if (loadProgress >= 100) {
+          loadProgress = 100;
+          gameState = "title";
+        }
+        return;
+      }
+
+      if (gameState !== "playing") return;
 
       if (player.invulnTimer > 0) player.invulnTimer--;
 
       if (keys["ArrowLeft"] || keys["KeyA"]) player.x -= player.speed;
       if (keys["ArrowRight"] || keys["KeyD"]) player.x += player.speed;
 
-      // Keep ship inside screen borders
       const halfW = player.width / 2;
       if (player.x < halfW) player.x = halfW;
       if (player.x > canvas.width - halfW) player.x = canvas.width - halfW;
 
-      // Fire with cooldown on Space, right-click hold, or touch drag
-      if (keys["Space"] || rightClickFiring || touchActive) shoot();
+      if (keys["Space"] || leftClickFiring || touchActive) shoot();
 
-      // Update lasers
       bullets.forEach((b) => (b.y -= b.speed));
       bullets = bullets.filter((b) => b.y + b.height > 0);
 
-      // Spawn meteors faster as score grows
       const spawnInterval = Math.max(24, 60 - Math.floor(score / 150) * 4);
       spawnTimer++;
       if (spawnTimer >= spawnInterval) {
@@ -300,7 +367,6 @@
         spawnTimer = 0;
       }
 
-      // Update meteors
       meteors.forEach((m) => {
         m.x += m.vx;
         m.y += m.vy;
@@ -311,7 +377,6 @@
       });
       meteors = meteors.filter((m) => m.y - m.radius < canvas.height + 10);
 
-      // Collision checks
       for (let i = meteors.length - 1; i >= 0; i--) {
         const m = meteors[i];
         let hitByBullet = false;
@@ -329,7 +394,7 @@
         if (hitByBullet) {
           meteors.splice(i, 1);
           playSound("explode");
-          spawnExplosion(m.x, m.y, m.size === "large" ? "#fbbf24" : "#38bdf8", m.size === "large" ? 16 : 10);
+          spawnExplosion(m.x, m.y, m.size === "large" ? "#e879f9" : "#a855f7", m.size === "large" ? 16 : 10);
 
           if (m.size === "large") {
             score += 10;
@@ -344,43 +409,281 @@
           continue;
         }
 
-        // Player collision (ignored during invincibility blink)
         if (player.invulnTimer === 0) {
           const playerDist = Math.hypot(player.x - m.x, player.y - m.y);
           if (playerDist < m.radius + 15) {
             meteors.splice(i, 1);
             lives -= 1;
-            player.invulnTimer = 90; // 1.5s protection
+            player.invulnTimer = 90;
             shakeTimer = 14;
             playSound("hit");
-            spawnExplosion(player.x, player.y, "#f87171", 22);
+            spawnExplosion(player.x, player.y, "#f43f5e", 22);
             if (lives <= 0) {
               updateHighScore();
-              gameOver = true;
+              gameState = "gameover";
             }
           }
         }
       }
     }
 
-    // 6. Draw Everything
+    // 6. Custom Drawing Helpers
+    function drawShip(cx, cy, scale = 1, angle = 0) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(angle);
+      ctx.scale(scale, scale);
+
+      // Magenta thruster flame
+      const flameH = 12 + Math.random() * 10;
+      ctx.shadowColor = "#e879f9";
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = "#f0abfc";
+      ctx.beginPath();
+      ctx.moveTo(-6, 16);
+      ctx.lineTo(6, 16);
+      ctx.lineTo(0, 16 + flameH);
+      ctx.closePath();
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // Hull
+      ctx.fillStyle = "#f8fafc";
+      ctx.beginPath();
+      ctx.moveTo(0, -22);
+      ctx.lineTo(-19, 16);
+      ctx.lineTo(0, 9);
+      ctx.lineTo(19, 16);
+      ctx.closePath();
+      ctx.fill();
+
+      // Purple wing trim & cockpit
+      ctx.fillStyle = "#a855f7";
+      ctx.beginPath();
+      ctx.moveTo(0, -11);
+      ctx.lineTo(-6, 3);
+      ctx.lineTo(6, 3);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function drawPurpleNebulaGlow() {
+      const grad = ctx.createRadialGradient(canvas.width / 2, 260, 20, canvas.width / 2, 260, 260);
+      grad.addColorStop(0, "rgba(168, 85, 247, 0.22)");
+      grad.addColorStop(0.5, "rgba(192, 38, 211, 0.1)");
+      grad.addColorStop(1, "rgba(9, 3, 20, 0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    function drawLoadingScreen() {
+      drawPurpleNebulaGlow();
+
+      // Version tag
+      ctx.fillStyle = "#e879f9";
+      ctx.font = "bold 14px system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText("v2.0", 18, 28);
+
+      // LOADING... & Percentage
+      ctx.fillStyle = "#f3e8ff";
+      ctx.font = "bold 20px system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText("LOADING...", 54, 275);
+
+      ctx.fillStyle = "#e879f9";
+      ctx.textAlign = "right";
+      ctx.fillText(`${Math.floor(loadProgress)}%`, canvas.width - 54, 275);
+
+      // Glowing purple progress bar container
+      const barX = 54;
+      const barY = 290;
+      const barW = canvas.width - 108;
+      const barH = 26;
+
+      ctx.strokeStyle = "#c084fc";
+      ctx.lineWidth = 2.5;
+      ctx.shadowColor = "#a855f7";
+      ctx.shadowBlur = 12;
+      ctx.strokeRect(barX, barY, barW, barH);
+
+      // Filled magenta-purple energy beam
+      const fillW = (barW - 6) * (loadProgress / 100);
+      const barGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+      barGrad.addColorStop(0, "#7e22ce");
+      barGrad.addColorStop(1, "#e879f9");
+      ctx.fillStyle = barGrad;
+      ctx.fillRect(barX + 3, barY + 3, Math.max(0, fillW), barH - 6);
+      ctx.shadowBlur = 0;
+
+      // Mini fighter ship flying along the leading edge of the bar
+      const shipX = barX + 12 + Math.max(0, fillW - 10);
+      drawShip(shipX, barY + barH / 2, 0.72, Math.PI / 2);
+
+      // Tip box at bottom
+      ctx.fillStyle = "#e879f9";
+      ctx.font = "bold 18px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("TIP:", canvas.width / 2, 465);
+
+      ctx.fillStyle = "#e9d5ff";
+      ctx.font = "14px system-ui, sans-serif";
+      ctx.fillText(activeTip, canvas.width / 2, 495);
+    }
+
+    function drawTitleScreen() {
+      drawPurpleNebulaGlow();
+
+      // Animated purple lightning arcs behind title
+      ctx.save();
+      ctx.strokeStyle = `rgba(216, 180, 254, ${0.45 + Math.sin(frameCount * 0.25) * 0.35})`;
+      ctx.shadowColor = "#d946ef";
+      ctx.shadowBlur = 14;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(45, 115);
+      ctx.lineTo(95, 95);
+      ctx.lineTo(125, 120);
+      ctx.lineTo(185, 85);
+      ctx.moveTo(435, 155);
+      ctx.lineTo(380, 140);
+      ctx.lineTo(350, 165);
+      ctx.lineTo(295, 135);
+      ctx.stroke();
+      ctx.restore();
+
+      // Neon Purple Title: NEBULA STRIKER
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.shadowColor = "#c026d3";
+      ctx.shadowBlur = 22;
+      ctx.fillStyle = "#f5d0fe";
+      ctx.font = "900 46px system-ui, sans-serif";
+      ctx.fillText("NEBULA", canvas.width / 2, 118);
+      ctx.fillText("STRIKER", canvas.width / 2, 168);
+
+      ctx.strokeStyle = "#a855f7";
+      ctx.lineWidth = 2;
+      ctx.strokeText("NEBULA", canvas.width / 2, 118);
+      ctx.strokeText("STRIKER", canvas.width / 2, 168);
+      ctx.restore();
+
+      // Hyper-speed purple streaks behind hero ship
+      const hoverY = 278 + Math.sin(frameCount * 0.08) * 7;
+      ctx.save();
+      ctx.strokeStyle = "rgba(217, 70, 239, 0.55)";
+      ctx.lineWidth = 3;
+      for (let i = -2; i <= 2; i++) {
+        ctx.beginPath();
+        ctx.moveTo(canvas.width / 2 + i * 16, hoverY + 24);
+        ctx.lineTo(canvas.width / 2 + i * 24, hoverY + 85 + (i % 2) * 15);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Hero ship hovering in center
+      drawShip(canvas.width / 2, hoverY, 1.55, 0);
+
+      // Flashing [ START GAME ] button
+      const pulse = 0.75 + Math.sin(frameCount * 0.12) * 0.25;
+      ctx.save();
+      ctx.strokeStyle = `rgba(232, 121, 249, ${pulse})`;
+      ctx.shadowColor = "#d946ef";
+      ctx.shadowBlur = 16;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(startBtn.x, startBtn.y, startBtn.w, startBtn.h);
+
+      ctx.fillStyle = "rgba(126, 34, 206, 0.35)";
+      ctx.fillRect(startBtn.x, startBtn.y, startBtn.w, startBtn.h);
+
+      ctx.fillStyle = "#fae8ff";
+      ctx.font = "bold 20px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("[ START GAME ]", canvas.width / 2, startBtn.y + 30);
+      ctx.restore();
+
+      // Secondary Menu Option: HIGH SCORES
+      ctx.fillStyle = "#d8b4fe";
+      ctx.font = "bold 15px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("HIGH SCORES", canvas.width / 2, highScoreBtn.y + 22);
+
+      // Bottom HUD bar
+      ctx.fillStyle = "rgba(30, 10, 60, 0.85)";
+      ctx.fillRect(0, canvas.height - 40, canvas.width, 40);
+      ctx.strokeStyle = "#7e22ce";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(0, canvas.height - 40, canvas.width, 40);
+
+      ctx.fillStyle = "#f87171";
+      ctx.font = "bold 14px system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText("♥ ♥ ♥", 16, canvas.height - 15);
+
+      ctx.fillStyle = "#f3e8ff";
+      ctx.textAlign = "center";
+      ctx.fillText(`BEST: ${String(highScore).padStart(5, "0")}`, canvas.width / 2, canvas.height - 15);
+
+      ctx.fillStyle = "#e879f9";
+      ctx.textAlign = "right";
+      ctx.fillText("PLAYER 1", canvas.width - 16, canvas.height - 15);
+
+      // High Scores Popup Modal
+      if (showHighScoresModal) {
+        ctx.fillStyle = "rgba(6, 2, 13, 0.88)";
+        ctx.fillRect(40, 180, canvas.width - 80, 240);
+        ctx.strokeStyle = "#e879f9";
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(40, 180, canvas.width - 80, 240);
+
+        ctx.fillStyle = "#f5d0fe";
+        ctx.font = "bold 24px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("TOP PILOT RECORD", canvas.width / 2, 235);
+
+        ctx.fillStyle = "#e879f9";
+        ctx.font = "bold 36px system-ui, sans-serif";
+        ctx.fillText(`${highScore} PTS`, canvas.width / 2, 295);
+
+        ctx.fillStyle = "#c084fc";
+        ctx.font = "14px system-ui, sans-serif";
+        ctx.fillText("Click anywhere to close", canvas.width / 2, 365);
+      }
+    }
+
+    // 7. Main Draw Loop
     function draw() {
       ctx.save();
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      // Screen shake effect
       if (shakeTimer > 0) {
         const mag = shakeTimer * 0.45;
         ctx.translate((Math.random() - 0.5) * mag * 2, (Math.random() - 0.5) * mag * 2);
       }
 
-      // Draw stars
+      // Draw scrolling stars across all states
       stars.forEach((s) => {
-        ctx.fillStyle = `rgba(203, 213, 225, ${s.alpha})`;
+        ctx.globalAlpha = s.alpha;
+        ctx.fillStyle = s.color;
         ctx.fillRect(s.x, s.y, s.size, s.size);
       });
+      ctx.globalAlpha = 1;
 
-      // Draw particles
+      if (gameState === "loading") {
+        drawLoadingScreen();
+        ctx.restore();
+        return;
+      }
+
+      if (gameState === "title") {
+        drawTitleScreen();
+        ctx.restore();
+        return;
+      }
+
+      // Gameplay & Game Over rendering
       particles.forEach((p) => {
         ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
         ctx.fillStyle = p.color;
@@ -388,14 +691,14 @@
       });
       ctx.globalAlpha = 1;
 
-      // Draw glowing lasers
-      ctx.shadowColor = "#38bdf8";
-      ctx.shadowBlur = 10;
-      ctx.fillStyle = "#7dd3fc";
+      // Glowing magenta-purple lasers
+      ctx.shadowColor = "#d946ef";
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = "#f0abfc";
       bullets.forEach((b) => ctx.fillRect(b.x, b.y, b.width, b.height));
       ctx.shadowBlur = 0;
 
-      // Draw jagged rotating meteors
+      // Jagged meteors
       meteors.forEach((m) => {
         ctx.save();
         ctx.translate(m.x, m.y);
@@ -410,91 +713,63 @@
           else ctx.lineTo(px, py);
         });
         ctx.closePath();
-        ctx.fillStyle = m.size === "large" ? "#475569" : "#64748b";
+        ctx.fillStyle = m.size === "large" ? "#3b0764" : "#581c87";
         ctx.fill();
-        ctx.strokeStyle = "#cbd5e1";
+        ctx.strokeStyle = "#d8b4fe";
         ctx.lineWidth = 2;
         ctx.stroke();
         ctx.restore();
       });
 
-      // Draw player ship (blink while invulnerable)
-      const showShip = !gameOver && (player.invulnTimer === 0 || Math.floor(player.invulnTimer / 5) % 2 === 0);
+      // Player ship
+      const showShip = gameState === "playing" && (player.invulnTimer === 0 || Math.floor(player.invulnTimer / 5) % 2 === 0);
       if (showShip) {
-        // Engine thruster flame
-        const flameH = 10 + Math.random() * 8;
-        ctx.fillStyle = "#f97316";
-        ctx.beginPath();
-        ctx.moveTo(player.x - 6, player.y + 16);
-        ctx.lineTo(player.x + 6, player.y + 16);
-        ctx.lineTo(player.x, player.y + 16 + flameH);
-        ctx.closePath();
-        ctx.fill();
-
-        // Ship hull
-        ctx.fillStyle = "#f8fafc";
-        ctx.beginPath();
-        ctx.moveTo(player.x, player.y - 22);
-        ctx.lineTo(player.x - 19, player.y + 16);
-        ctx.lineTo(player.x, player.y + 9);
-        ctx.lineTo(player.x + 19, player.y + 16);
-        ctx.closePath();
-        ctx.fill();
-
-        // Cockpit accent
-        ctx.fillStyle = "#38bdf8";
-        ctx.beginPath();
-        ctx.moveTo(player.x, player.y - 10);
-        ctx.lineTo(player.x - 5, player.y + 2);
-        ctx.lineTo(player.x + 5, player.y + 2);
-        ctx.closePath();
-        ctx.fill();
+        drawShip(player.x, player.y, 1, 0);
       }
 
       ctx.restore();
 
-      // HUD
-      ctx.fillStyle = "#f8fafc";
+      // Gameplay HUD
+      ctx.fillStyle = "#f3e8ff";
       ctx.font = "bold 16px system-ui, sans-serif";
       ctx.textAlign = "left";
       ctx.fillText(`SCORE: ${score}`, 16, 28);
 
-      ctx.fillStyle = "#94a3b8";
+      ctx.fillStyle = "#c084fc";
       ctx.font = "13px system-ui, sans-serif";
       ctx.fillText(`BEST: ${highScore}`, 16, 48);
 
-      ctx.fillStyle = "#f87171";
+      ctx.fillStyle = "#f43f5e";
       ctx.font = "bold 18px system-ui, sans-serif";
       ctx.textAlign = "right";
       ctx.fillText("♥ ".repeat(Math.max(0, lives)).trim(), canvas.width - 16, 28);
 
-      // Subtle controls hint at bottom
-      ctx.fillStyle = "rgba(148, 163, 184, 0.65)";
+      ctx.fillStyle = "rgba(216, 180, 254, 0.65)";
       ctx.font = "12px system-ui, sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("Move: Mouse / A-D   •   Shoot: Right-Click / Space", canvas.width / 2, canvas.height - 12);
+      ctx.fillText("Move: Mouse / A-D   •   Shoot: Left-Click / Space", canvas.width / 2, canvas.height - 12);
 
-      // Game Over overlay
-      if (gameOver) {
-        ctx.fillStyle = "rgba(2, 6, 23, 0.78)";
+      // Game Over Overlay
+      if (gameState === "gameover") {
+        ctx.fillStyle = "rgba(6, 2, 13, 0.82)";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        ctx.fillStyle = "#f87171";
+        ctx.fillStyle = "#f43f5e";
         ctx.font = "bold 38px system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.fillText("GAME OVER", canvas.width / 2, canvas.height / 2 - 34);
 
-        ctx.fillStyle = "#f8fafc";
+        ctx.fillStyle = "#f3e8ff";
         ctx.font = "20px system-ui, sans-serif";
         ctx.fillText(`Score: ${score}  •  Best: ${highScore}`, canvas.width / 2, canvas.height / 2 + 8);
 
-        ctx.fillStyle = "#38bdf8";
+        ctx.fillStyle = "#e879f9";
         ctx.font = "16px system-ui, sans-serif";
         ctx.fillText("Click, Tap, or Press R to Play Again", canvas.width / 2, canvas.height / 2 + 48);
       }
     }
 
-    // 7. Main Game Loop
+    // 8. Main Game Loop
     function gameLoop() {
       update();
       draw();
