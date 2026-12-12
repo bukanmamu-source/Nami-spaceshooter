@@ -95,6 +95,14 @@
           gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
           osc.start(now);
           osc.stop(now + 0.18);
+        } else if (type === "menu") {
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(520, now);
+          osc.frequency.exponentialRampToValueAtTime(280, now + 0.14);
+          gain.gain.setValueAtTime(0.1, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+          osc.start(now);
+          osc.stop(now + 0.14);
         }
       } catch (_) {}
     }
@@ -108,13 +116,13 @@
     const tips = [
       "TIP: Catch Magenta Orbs for Multi-Laser triple shots!",
       "TIP: A glowing power-up orb drops every 7 seconds!",
-      "TIP: Move with Mouse or A/D, Left-Click or Space to fire!"
+      "TIP: Press Esc or click MENU anytime to return to Title!"
     ];
     const activeTip = tips[Math.floor(Math.random() * tips.length)];
 
     const player = {
       x: canvas.width / 2,
-      y: canvas.height - 82, // Room underneath for horizontal power-up bars
+      y: canvas.height - 82,
       width: 38,
       height: 40,
       speed: 6.5,
@@ -149,8 +157,12 @@
     let leftClickFiring = false;
     let touchActive = false;
 
+    // Clickable UI button hitboxes
     const startBtn = { x: canvas.width / 2 - 110, y: 390, w: 220, h: 46 };
     const highScoreBtn = { x: canvas.width / 2 - 90, y: 448, w: 180, h: 32 };
+    const hudMenuBtn = { x: canvas.width / 2 - 42, y: 12, w: 84, h: 26 };
+    const gameOverRestartBtn = { x: canvas.width / 2 - 110, y: canvas.height / 2 + 34, w: 220, h: 42 };
+    const gameOverMenuBtn = { x: canvas.width / 2 - 110, y: canvas.height / 2 + 88, w: 220, h: 40 };
 
     // Scrolling parallax starfield
     const stars = Array.from({ length: 70 }, () => {
@@ -167,14 +179,21 @@
 
     // 3. Controls (Mouse Hover + Left-Click Shoot + Keyboard + Touch)
     window.addEventListener("keydown", (e) => {
-      if (["ArrowLeft", "ArrowRight", "Space", "Enter"].includes(e.code)) e.preventDefault();
+      if (["ArrowLeft", "ArrowRight", "Space", "Enter", "Escape"].includes(e.code)) e.preventDefault();
       keys[e.code] = true;
 
-      if (gameState === "title" && (e.code === "Space" || e.code === "Enter")) {
-        if (showHighScoresModal) showHighScoresModal = false;
-        else startNewGame();
-      } else if (gameState === "gameover" && (e.code === "KeyR" || e.code === "Space")) {
-        startNewGame();
+      if (gameState === "title") {
+        if (e.code === "Escape" && showHighScoresModal) {
+          showHighScoresModal = false;
+        } else if (e.code === "Space" || e.code === "Enter") {
+          if (showHighScoresModal) showHighScoresModal = false;
+          else startNewGame();
+        }
+      } else if (gameState === "playing") {
+        if (e.code === "Escape") goToMainMenu();
+      } else if (gameState === "gameover") {
+        if (e.code === "KeyR" || e.code === "Space") startNewGame();
+        else if (e.code === "Escape" || e.code === "KeyM") goToMainMenu();
       }
     });
 
@@ -227,7 +246,17 @@
       }
 
       if (gameState === "gameover") {
-        startNewGame();
+        if (isInsideRect(pt, gameOverMenuBtn)) {
+          goToMainMenu();
+        } else if (isInsideRect(pt, gameOverRestartBtn)) {
+          startNewGame();
+        }
+        return;
+      }
+
+      // Playing state: check top-center MENU button before shooting
+      if (isInsideRect(pt, hudMenuBtn)) {
+        goToMainMenu();
         return;
       }
 
@@ -260,6 +289,21 @@
     });
 
     // 4. Game Actions & Spawners
+    function goToMainMenu() {
+      updateHighScore();
+      bullets = [];
+      meteors = [];
+      powerups = [];
+      particles = [];
+      floatingTexts = [];
+      shakeTimer = 0;
+      leftClickFiring = false;
+      touchActive = false;
+      showHighScoresModal = false;
+      gameState = "title";
+      playSound("menu");
+    }
+
     function startNewGame() {
       bullets = [];
       meteors = [];
@@ -624,7 +668,7 @@
       ctx.fillStyle = "#e879f9";
       ctx.font = "bold 14px system-ui, sans-serif";
       ctx.textAlign = "left";
-      ctx.fillText("v2.1", 18, 28);
+      ctx.fillText("v2.2", 18, 28);
 
       ctx.fillStyle = "#f3e8ff";
       ctx.font = "bold 20px system-ui, sans-serif";
@@ -862,34 +906,46 @@
         const secs = (buff.timer / 60).toFixed(1) + "s";
 
         ctx.save();
-        // Power-up letter on the left
         ctx.fillStyle = buff.color;
         ctx.font = "bold 10px system-ui, sans-serif";
         ctx.textAlign = "right";
         ctx.textBaseline = "middle";
         ctx.fillText(buff.label, barX - 5, y + barH / 2);
 
-        // Dark track behind bar
         ctx.fillStyle = "rgba(15, 5, 30, 0.85)";
         ctx.fillRect(barX, y, barW, barH);
         ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
         ctx.lineWidth = 1;
         ctx.strokeRect(barX, y, barW, barH);
 
-        // Glowing fill bar
         ctx.shadowColor = buff.glow;
         ctx.shadowBlur = 8;
         ctx.fillStyle = buff.color;
         ctx.fillRect(barX, y, barW * buff.ratio, barH);
         ctx.shadowBlur = 0;
 
-        // Remaining seconds on the right
         ctx.fillStyle = "#f3e8ff";
         ctx.font = "bold 10px system-ui, sans-serif";
         ctx.textAlign = "left";
         ctx.fillText(secs, barX + barW + 5, y + barH / 2);
         ctx.restore();
       });
+    }
+
+    function drawHudMenuButton() {
+      ctx.save();
+      ctx.fillStyle = "rgba(30, 10, 60, 0.8)";
+      ctx.fillRect(hudMenuBtn.x, hudMenuBtn.y, hudMenuBtn.w, hudMenuBtn.h);
+      ctx.strokeStyle = "#a855f7";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(hudMenuBtn.x, hudMenuBtn.y, hudMenuBtn.w, hudMenuBtn.h);
+
+      ctx.fillStyle = "#e9d5ff";
+      ctx.font = "bold 12px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("◀ MENU", hudMenuBtn.x + hudMenuBtn.w / 2, hudMenuBtn.y + hudMenuBtn.h / 2 + 1);
+      ctx.restore();
     }
 
     // 7. Main Draw Loop
@@ -1010,6 +1066,10 @@
       ctx.font = "13px system-ui, sans-serif";
       ctx.fillText(`BEST: ${highScore}`, 16, 48);
 
+      if (gameState === "playing") {
+        drawHudMenuButton();
+      }
+
       ctx.fillStyle = "#f43f5e";
       ctx.font = "bold 18px system-ui, sans-serif";
       ctx.textAlign = "right";
@@ -1026,25 +1086,51 @@
       ctx.fillStyle = "rgba(216, 180, 254, 0.65)";
       ctx.font = "12px system-ui, sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("Move: Mouse / A-D   •   Shoot: Left-Click / Space", canvas.width / 2, canvas.height - 10);
+      ctx.fillText("Move: Mouse / A-D   •   Shoot: Left-Click / Space   •   Esc: Menu", canvas.width / 2, canvas.height - 10);
 
-      // Game Over Overlay
+      // Game Over Overlay with Play Again & Main Menu buttons
       if (gameState === "gameover") {
-        ctx.fillStyle = "rgba(6, 2, 13, 0.82)";
+        ctx.fillStyle = "rgba(6, 2, 13, 0.84)";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
         ctx.fillStyle = "#f43f5e";
         ctx.font = "bold 38px system-ui, sans-serif";
         ctx.textAlign = "center";
-        ctx.fillText("GAME OVER", canvas.width / 2, canvas.height / 2 - 34);
+        ctx.fillText("GAME OVER", canvas.width / 2, canvas.height / 2 - 52);
 
         ctx.fillStyle = "#f3e8ff";
         ctx.font = "20px system-ui, sans-serif";
-        ctx.fillText(`Score: ${score}  •  Best: ${highScore}`, canvas.width / 2, canvas.height / 2 + 8);
+        ctx.fillText(`Score: ${score}  •  Best: ${highScore}`, canvas.width / 2, canvas.height / 2 - 10);
 
-        ctx.fillStyle = "#e879f9";
-        ctx.font = "16px system-ui, sans-serif";
-        ctx.fillText("Click, Tap, or Press R to Play Again", canvas.width / 2, canvas.height / 2 + 48);
+        // [ PLAY AGAIN ] button
+        ctx.save();
+        ctx.strokeStyle = "#e879f9";
+        ctx.shadowColor = "#d946ef";
+        ctx.shadowBlur = 14;
+        ctx.lineWidth = 2;
+        ctx.fillStyle = "rgba(126, 34, 206, 0.42)";
+        ctx.fillRect(gameOverRestartBtn.x, gameOverRestartBtn.y, gameOverRestartBtn.w, gameOverRestartBtn.h);
+        ctx.strokeRect(gameOverRestartBtn.x, gameOverRestartBtn.y, gameOverRestartBtn.w, gameOverRestartBtn.h);
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = "#fae8ff";
+        ctx.font = "bold 17px system-ui, sans-serif";
+        ctx.textBaseline = "middle";
+        ctx.fillText("[ PLAY AGAIN ]", canvas.width / 2, gameOverRestartBtn.y + gameOverRestartBtn.h / 2);
+
+        // [ MAIN MENU ] button
+        ctx.strokeStyle = "#a855f7";
+        ctx.lineWidth = 1.8;
+        ctx.fillStyle = "rgba(30, 10, 60, 0.85)";
+        ctx.fillRect(gameOverMenuBtn.x, gameOverMenuBtn.y, gameOverMenuBtn.w, gameOverMenuBtn.h);
+        ctx.strokeRect(gameOverMenuBtn.x, gameOverMenuBtn.y, gameOverMenuBtn.w, gameOverMenuBtn.h);
+        ctx.fillStyle = "#d8b4fe";
+        ctx.font = "bold 15px system-ui, sans-serif";
+        ctx.fillText("[ MAIN MENU ]", canvas.width / 2, gameOverMenuBtn.y + gameOverMenuBtn.h / 2);
+
+        ctx.fillStyle = "rgba(216, 180, 254, 0.65)";
+        ctx.font = "12px system-ui, sans-serif";
+        ctx.fillText("R / Space: Play Again   •   Esc / M: Main Menu", canvas.width / 2, gameOverMenuBtn.y + 62);
+        ctx.restore();
       }
     }
 
