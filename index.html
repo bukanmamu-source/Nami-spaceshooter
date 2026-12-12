@@ -99,7 +99,7 @@
     const SHOOT_COOLDOWN = 220; // milliseconds between shots
 
     const keys = {};
-    let rightClickFiring = false;
+    let leftClickFiring = false;
     let touchActive = false;
 
     // Scrolling parallax starfield
@@ -114,7 +114,7 @@
       };
     });
 
-    // 3. Controls (Mouse Hover + Right-Click Shoot + Keyboard + Touch)
+    // 3. Controls (Mouse Hover + Left-Click Shoot + Keyboard + Touch)
     window.addEventListener("keydown", (e) => {
       if (["ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
       keys[e.code] = true;
@@ -130,11 +130,6 @@
       return ((e.clientX - rect.left) / rect.width) * canvas.width;
     }
 
-    // Stop the browser's right-click menu from popping up over the game
-    canvas.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-    });
-
     // Move ship with mouse hover (or touch drag)
     canvas.addEventListener("pointermove", (e) => {
       if (gameOver) return;
@@ -143,7 +138,7 @@
       }
     });
 
-    // Right-click (button === 2) shoots on mouse; tap shoots on touch
+    // Left-click (button === 0) shoots on mouse; tap shoots on touch
     canvas.addEventListener("pointerdown", (e) => {
       if (gameOver) {
         restartGame();
@@ -152,8 +147,8 @@
 
       if (e.pointerType === "mouse") {
         player.x = getCanvasX(e);
-        if (e.button === 2) {
-          rightClickFiring = true;
+        if (e.button === 0) {
+          leftClickFiring = true;
           shoot();
         }
       } else {
@@ -164,17 +159,17 @@
     });
 
     window.addEventListener("pointerup", (e) => {
-      if (e.button === 2) rightClickFiring = false;
+      if (e.button === 0) leftClickFiring = false;
       touchActive = false;
     });
 
     window.addEventListener("pointercancel", () => {
-      rightClickFiring = false;
+      leftClickFiring = false;
       touchActive = false;
     });
 
     window.addEventListener("blur", () => {
-      rightClickFiring = false;
+      leftClickFiring = false;
       touchActive = false;
     });
 
@@ -247,7 +242,7 @@
       spawnTimer = 0;
       shakeTimer = 0;
       lastShotTime = 0;
-      rightClickFiring = false;
+      leftClickFiring = false;
       touchActive = false;
       player.x = canvas.width / 2;
       player.invulnTimer = 0;
@@ -285,8 +280,8 @@
       if (player.x < halfW) player.x = halfW;
       if (player.x > canvas.width - halfW) player.x = canvas.width - halfW;
 
-      // Fire with cooldown on Space, right-click hold, or touch drag
-      if (keys["Space"] || rightClickFiring || touchActive) shoot();
+      // Fire with cooldown on Space, left-click hold, or touch drag
+      if (keys["Space"] || leftClickFiring || touchActive) shoot();
 
       // Update lasers
       bullets.forEach((b) => (b.y -= b.speed));
@@ -472,7 +467,7 @@
       ctx.fillStyle = "rgba(148, 163, 184, 0.65)";
       ctx.font = "12px system-ui, sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("Move: Mouse / A-D   •   Shoot: Right-Click / Space", canvas.width / 2, canvas.height - 12);
+      ctx.fillText("Move: Mouse / A-D   •   Shoot: Left-Click / Space", canvas.width / 2, canvas.height - 12);
 
       // Game Over overlay
       if (gameOver) {
