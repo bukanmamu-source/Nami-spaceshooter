@@ -33,7 +33,7 @@
 
   <script>
     const canvas = document.getElementById("game");
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: false });
 
     // 1. Retro Web Audio Synth
     let audioCtx = null;
@@ -50,32 +50,32 @@
         if (type === "shoot") {
           osc.type = "triangle";
           osc.frequency.setValueAtTime(820, now);
-          osc.frequency.exponentialRampToValueAtTime(220, now + 0.085);
-          gain.gain.setValueAtTime(0.09, now);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+          osc.frequency.exponentialRampToValueAtTime(220, now + 0.08);
+          gain.gain.setValueAtTime(0.085, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
           osc.start(now);
-          osc.stop(now + 0.085);
+          osc.stop(now + 0.08);
         } else if (type === "explode") {
           osc.type = "sawtooth";
           osc.frequency.setValueAtTime(165, now);
-          osc.frequency.exponentialRampToValueAtTime(38, now + 0.18);
-          gain.gain.setValueAtTime(0.14, now);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+          osc.frequency.exponentialRampToValueAtTime(38, now + 0.17);
+          gain.gain.setValueAtTime(0.13, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
           osc.start(now);
-          osc.stop(now + 0.18);
+          osc.stop(now + 0.17);
         } else if (type === "hit") {
           osc.type = "square";
           osc.frequency.setValueAtTime(150, now);
-          osc.frequency.linearRampToValueAtTime(52, now + 0.25);
+          osc.frequency.linearRampToValueAtTime(52, now + 0.24);
           gain.gain.setValueAtTime(0.15, now);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
           osc.start(now);
-          osc.stop(now + 0.25);
+          osc.stop(now + 0.24);
         } else if (type === "powerup") {
           osc.type = "sine";
           osc.frequency.setValueAtTime(440, now);
           osc.frequency.exponentialRampToValueAtTime(880, now + 0.14);
-          gain.gain.setValueAtTime(0.14, now);
+          gain.gain.setValueAtTime(0.13, now);
           gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
           osc.start(now);
           osc.stop(now + 0.18);
@@ -107,11 +107,176 @@
       } catch (_) {}
     }
 
-    // 2. Game State & Screen Modes ("loading" -> "title" -> "playing" -> "gameover")
+    // 2. Pre-Rendered Offscreen Asset Cache (Eliminates Runtime Blur & Gradient Lag)
+    function makeOffscreen(w, h) {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      return c;
+    }
+
+    // Cached cosmic purple background (drawn with 1 fast drawImage per frame)
+    const bgCanvas = makeOffscreen(canvas.width, canvas.height);
+    (function buildBackground() {
+      const bctx = bgCanvas.getContext("2d");
+      const baseGrad = bctx.createRadialGradient(
+        canvas.width * 0.5, canvas.height * 0.25, 20,
+        canvas.width * 0.5, canvas.height * 0.45, canvas.height * 0.85
+      );
+      baseGrad.addColorStop(0, "#230b47");
+      baseGrad.addColorStop(0.5, "#110424");
+      baseGrad.addColorStop(1, "#06020d");
+      bctx.fillStyle = baseGrad;
+      bctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const mist = bctx.createRadialGradient(canvas.width / 2, 260, 15, canvas.width / 2, 260, 260);
+      mist.addColorStop(0, "rgba(192, 38, 211, 0.2)");
+      mist.addColorStop(0.55, "rgba(126, 34, 206, 0.08)");
+      mist.addColorStop(1, "rgba(9, 3, 20, 0)");
+      bctx.fillStyle = mist;
+      bctx.fillRect(0, 0, canvas.width, canvas.height);
+    })();
+
+    // Pre-rendered soft glow sprites (replaces slow ctx.shadowBlur)
+    function createGlowSprite(c0, c1, size = 64) {
+      const c = makeOffscreen(size, size);
+      const gctx = c.getContext("2d");
+      const half = size / 2;
+      const g = gctx.createRadialGradient(half, half, 0, half, half, half);
+      g.addColorStop(0, c0);
+      g.addColorStop(0.45, c1);
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      gctx.fillStyle = g;
+      gctx.fillRect(0, 0, size, size);
+      return c;
+    }
+
+    const glowSprites = {
+      magenta: createGlowSprite("rgba(240, 171, 252, 0.9)", "rgba(192, 38, 211, 0.35)"),
+      cyan:    createGlowSprite("rgba(125, 211, 252, 0.9)", "rgba(2, 132, 199, 0.35)"),
+      violet:  createGlowSprite("rgba(192, 132, 252, 0.9)", "rgba(126, 34, 206, 0.35)"),
+      emerald: createGlowSprite("rgba(110, 231, 183, 0.9)", "rgba(5, 150, 105, 0.35)"),
+      fire:    createGlowSprite("rgba(251, 146, 60, 0.65)", "rgba(217, 70, 239, 0.24)", 80)
+    };
+
+    function createMeteorShape(points = 12) {
+      return Array.from({ length: points }, () => 0.78 + Math.random() * 0.28);
+    }
+
+    // Bake realistic 3D cratered magma meteors onto offscreen sprites once at startup
+    function createMeteorSprite(radius, craterCount, crackCount) {
+      const pad = 10;
+      const size = Math.ceil((radius + pad) * 2);
+      const c = makeOffscreen(size, size);
+      const mctx = c.getContext("2d");
+      const cx = size / 2;
+      const cy = size / 2;
+      const shape = createMeteorShape(radius > 20 ? 12 : 9);
+
+      mctx.save();
+      mctx.translate(cx, cy);
+
+      mctx.beginPath();
+      shape.forEach((mult, idx) => {
+        const a = (idx / shape.length) * Math.PI * 2;
+        const r = radius * mult;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (idx === 0) mctx.moveTo(px, py);
+        else mctx.lineTo(px, py);
+      });
+      mctx.closePath();
+
+      // 3D-shaded directional stone surface
+      const stoneGrad = mctx.createRadialGradient(
+        -radius * 0.32, -radius * 0.32, radius * 0.08,
+        0, 0, radius * 1.08
+      );
+      stoneGrad.addColorStop(0, "#94a3b8");
+      stoneGrad.addColorStop(0.45, "#64748b");
+      stoneGrad.addColorStop(0.82, "#334155");
+      stoneGrad.addColorStop(1, "#1e1b2e");
+      mctx.fillStyle = stoneGrad;
+      mctx.fill();
+
+      // Clip interior craters & molten magma cracks once during sprite bake
+      mctx.save();
+      mctx.clip();
+
+      for (let i = 0; i < craterCount; i++) {
+        const angle = (i / craterCount) * Math.PI * 2 + Math.random() * 0.9;
+        const dist = radius * (0.16 + Math.random() * 0.35);
+        const crX = Math.cos(angle) * dist;
+        const crY = Math.sin(angle) * dist;
+        const crR = radius * (0.14 + Math.random() * 0.13);
+
+        mctx.fillStyle = "rgba(15, 23, 42, 0.68)";
+        mctx.beginPath();
+        mctx.arc(crX, crY, crR, 0, Math.PI * 2);
+        mctx.fill();
+
+        mctx.strokeStyle = "rgba(226, 232, 240, 0.28)";
+        mctx.lineWidth = 1.2;
+        mctx.beginPath();
+        mctx.arc(crX + 0.6, crY + 0.6, crR * 0.92, 0.2, Math.PI * 0.95);
+        mctx.stroke();
+      }
+
+      // Glowing magenta-orange molten magma fissures
+      mctx.lineCap = "round";
+      mctx.lineJoin = "round";
+      for (let i = 0; i < crackCount; i++) {
+        const startAngle = Math.random() * Math.PI * 2;
+        const pts = [];
+        for (let s = 0; s < 4; s++) {
+          const frac = 0.2 + (s / 3) * 0.66;
+          const a = startAngle + (Math.random() - 0.5) * 0.55;
+          pts.push({ x: Math.cos(a) * radius * frac, y: Math.sin(a) * radius * frac });
+        }
+
+        // Soft magenta outer heat
+        mctx.strokeStyle = "rgba(232, 121, 249, 0.55)";
+        mctx.lineWidth = 5;
+        mctx.beginPath();
+        pts.forEach((pt, idx) => (idx === 0 ? mctx.moveTo(pt.x, pt.y) : mctx.lineTo(pt.x, pt.y)));
+        mctx.stroke();
+
+        // Orange magma glow
+        mctx.strokeStyle = "rgba(249, 115, 22, 0.9)";
+        mctx.lineWidth = 2.4;
+        mctx.stroke();
+
+        // Bright molten core
+        mctx.strokeStyle = "#fde047";
+        mctx.lineWidth = 1.1;
+        mctx.stroke();
+      }
+
+      mctx.restore();
+
+      // Subtle violet rim light
+      mctx.strokeStyle = "rgba(216, 180, 254, 0.35)";
+      mctx.lineWidth = 1.4;
+      mctx.stroke();
+      mctx.restore();
+
+      return c;
+    }
+
+    const meteorSprites = {
+      large: Array.from({ length: 6 }, () => createMeteorSprite(27, 4, 3)),
+      small: Array.from({ length: 6 }, () => createMeteorSprite(14, 2, 2))
+    };
+
+    // Pre-bake jagged rock shard shapes to avoid Math.random() allocations during explosions
+    const shardShapes = Array.from({ length: 5 }, () => createMeteorShape(6));
+
+    // 3. Game State & Screen Modes ("loading" -> "title" -> "playing" -> "gameover")
     let gameState = "loading";
     let loadProgress = 0;
-    let frameCount = 0;
+    let frameTime = 0;
     let showHighScoresModal = false;
+    let lastTimestamp = 0;
 
     const tips = [
       "TIP: Catch Magenta Orbs for Multi-Laser triple plasma cannons!",
@@ -138,6 +303,8 @@
     const TRIPLE_DURATION = 300; // 5 seconds at 60 FPS
     const RAPID_DURATION = 240;  // 4 seconds at 60 FPS
     const POWERUP_INTERVAL = 7;  // Spawn a power-up orb every 7 seconds
+    const MAX_AMBIENT_PARTICLES = 85;
+    const MAX_TOTAL_PARTICLES = 150;
 
     let bullets = [];
     let meteors = [];
@@ -161,7 +328,6 @@
     let leftClickFiring = false;
     let touchActive = false;
 
-    // Clickable UI button hitboxes
     const startBtn = { x: canvas.width / 2 - 110, y: 390, w: 220, h: 46 };
     const highScoreBtn = { x: canvas.width / 2 - 90, y: 448, w: 180, h: 32 };
     const hudMenuBtn = { x: canvas.width / 2 - 42, y: 12, w: 84, h: 26 };
@@ -169,19 +335,19 @@
     const gameOverMenuBtn = { x: canvas.width / 2 - 110, y: canvas.height / 2 + 88, w: 220, h: 40 };
 
     // Scrolling parallax starfield
-    const stars = Array.from({ length: 75 }, () => {
+    const stars = Array.from({ length: 65 }, () => {
       const layer = Math.random() < 0.35 ? 2 : 1;
       return {
         x: Math.random() * canvas.width,
         y: Math.random() * canvas.height,
-        size: layer === 2 ? 2.3 : 1.2,
+        size: layer === 2 ? 2.2 : 1.2,
         speed: layer === 2 ? 2.1 : 0.75,
         color: Math.random() < 0.4 ? "#e879f9" : "#f3e8ff",
         alpha: layer === 2 ? 0.9 : 0.45
       };
     });
 
-    // 3. Controls (Mouse Hover + Left-Click Shoot + Keyboard + Touch)
+    // 4. Controls
     window.addEventListener("keydown", (e) => {
       if (["ArrowLeft", "ArrowRight", "Space", "Enter", "Escape"].includes(e.code)) e.preventDefault();
       keys[e.code] = true;
@@ -291,16 +457,16 @@
       touchActive = false;
     });
 
-    // 4. Game Actions & Procedural Spawners
+    // 5. Game Actions & Spawners
     function goToMainMenu() {
       updateHighScore();
-      bullets = [];
-      meteors = [];
-      powerups = [];
-      particles = [];
-      shockwaves = [];
-      muzzleFlashes = [];
-      floatingTexts = [];
+      bullets.length = 0;
+      meteors.length = 0;
+      powerups.length = 0;
+      particles.length = 0;
+      shockwaves.length = 0;
+      muzzleFlashes.length = 0;
+      floatingTexts.length = 0;
       shakeTimer = 0;
       leftClickFiring = false;
       touchActive = false;
@@ -310,13 +476,13 @@
     }
 
     function startNewGame() {
-      bullets = [];
-      meteors = [];
-      powerups = [];
-      particles = [];
-      shockwaves = [];
-      muzzleFlashes = [];
-      floatingTexts = [];
+      bullets.length = 0;
+      meteors.length = 0;
+      powerups.length = 0;
+      particles.length = 0;
+      shockwaves.length = 0;
+      muzzleFlashes.length = 0;
+      floatingTexts.length = 0;
       score = 0;
       lives = 3;
       spawnTimer = 0;
@@ -336,11 +502,12 @@
       playSound("start");
     }
 
-    function addMuzzleFlash(offsetX, offsetY, color) {
+    function addMuzzleFlash(offsetX, offsetY, color, glowKey) {
       muzzleFlashes.push({
         offsetX,
         offsetY,
         color,
+        glowSprite: glowSprites[glowKey],
         life: 6,
         maxLife: 6,
         rot: Math.random() * Math.PI
@@ -368,21 +535,21 @@
 
       const isRapid = player.rapidTimer > 0;
       const color = isRapid ? "#38bdf8" : "#f0abfc";
-      const glow = isRapid ? "#0284c7" : "#d946ef";
+      const glowColor = isRapid ? "rgba(14, 165, 233, 0.45)" : "rgba(217, 70, 239, 0.45)";
       const flashColor = isRapid ? "#7dd3fc" : "#fb923c";
+      const glowKey = isRapid ? "cyan" : "magenta";
 
-      // Subtle hull kickback recoil
       player.recoil = 3.2;
 
       if (player.tripleTimer > 0) {
         bullets.push(
-          { x: player.x, y: player.y - 28, vx: 0, vy: 11.5, len: 28, width: 4.5, color, glow, age: 0 },
-          { x: player.x - 16, y: player.y - 16, vx: -1.9, vy: 11, len: 26, width: 4, color, glow, age: 0 },
-          { x: player.x + 16, y: player.y - 16, vx: 1.9, vy: 11, len: 26, width: 4, color, glow, age: 0 }
+          { x: player.x, y: player.y - 28, vx: 0, vy: 11.5, len: 28, width: 4.5, color, glowColor, glowSprite: glowSprites[glowKey] },
+          { x: player.x - 16, y: player.y - 16, vx: -1.9, vy: 11, len: 26, width: 4, color, glowColor, glowSprite: glowSprites[glowKey] },
+          { x: player.x + 16, y: player.y - 16, vx: 1.9, vy: 11, len: 26, width: 4, color, glowColor, glowSprite: glowSprites[glowKey] }
         );
-        addMuzzleFlash(0, -24, flashColor);
-        addMuzzleFlash(-16, -14, flashColor);
-        addMuzzleFlash(16, -14, flashColor);
+        addMuzzleFlash(0, -24, flashColor, glowKey);
+        addMuzzleFlash(-16, -14, flashColor, glowKey);
+        addMuzzleFlash(16, -14, flashColor, glowKey);
       } else {
         bullets.push({
           x: player.x,
@@ -392,55 +559,19 @@
           len: 30,
           width: 4.8,
           color,
-          glow,
-          age: 0
+          glowColor,
+          glowSprite: glowSprites[glowKey]
         });
-        addMuzzleFlash(0, -24, flashColor);
+        addMuzzleFlash(0, -24, flashColor, glowKey);
       }
 
       playSound("shoot");
     }
 
-    function createMeteorShape(points = 12) {
-      return Array.from({ length: points }, () => 0.78 + Math.random() * 0.28);
-    }
-
-    function createMeteorCraters(radius, count) {
-      const list = [];
-      for (let i = 0; i < count; i++) {
-        const angle = (i / count) * Math.PI * 2 + Math.random() * 0.9;
-        const dist = radius * (0.16 + Math.random() * 0.36);
-        list.push({
-          x: Math.cos(angle) * dist,
-          y: Math.sin(angle) * dist,
-          r: radius * (0.13 + Math.random() * 0.14)
-        });
-      }
-      return list;
-    }
-
-    function createMeteorCracks(radius, count) {
-      const cracks = [];
-      for (let i = 0; i < count; i++) {
-        const startAngle = Math.random() * Math.PI * 2;
-        const pts = [];
-        const steps = 4;
-        for (let s = 0; s < steps; s++) {
-          const frac = 0.22 + (s / (steps - 1)) * 0.62;
-          const a = startAngle + (Math.random() - 0.5) * 0.55;
-          pts.push({
-            x: Math.cos(a) * radius * frac,
-            y: Math.sin(a) * radius * frac
-          });
-        }
-        cracks.push(pts);
-      }
-      return cracks;
-    }
-
     function spawnMeteor() {
       const radius = 27;
       const speedBoost = Math.min(2.2, score / 400);
+      const sprite = meteorSprites.large[Math.floor(Math.random() * meteorSprites.large.length)];
       meteors.push({
         x: radius + Math.random() * (canvas.width - radius * 2),
         y: -radius - 10,
@@ -449,22 +580,20 @@
         vy: 1.8 + Math.random() * 1.2 + speedBoost,
         angle: Math.random() * Math.PI * 2,
         rotSpeed: (Math.random() - 0.5) * 0.045,
-        shape: createMeteorShape(12),
-        craters: createMeteorCraters(radius, 4),
-        cracks: createMeteorCracks(radius, 3),
-        pulseOffset: Math.random() * Math.PI * 2,
+        trailTimer: Math.random() * 3,
+        sprite,
         size: "large"
       });
     }
 
     function spawnPowerupOrb() {
       const pool = [
-        { type: "triple", symbol: "M", color: "#e879f9", glow: "#c026d3", label: "MULTI-LASER!" },
-        { type: "rapid",  symbol: "R", color: "#38bdf8", glow: "#0284c7", label: "OVERDRIVE!" },
-        { type: "shield", symbol: "S", color: "#a855f7", glow: "#7e22ce", label: "SHIELD UP!" }
+        { type: "triple", symbol: "M", color: "#e879f9", glowSprite: glowSprites.magenta, label: "MULTI-LASER!" },
+        { type: "rapid",  symbol: "R", color: "#38bdf8", glowSprite: glowSprites.cyan,    label: "OVERDRIVE!" },
+        { type: "shield", symbol: "S", color: "#a855f7", glowSprite: glowSprites.violet,  label: "SHIELD UP!" }
       ];
       if (lives < 3) {
-        pool.push({ type: "repair", symbol: "+", color: "#34d399", glow: "#059669", label: "+1 LIFE!" });
+        pool.push({ type: "repair", symbol: "+", color: "#34d399", glowSprite: glowSprites.emerald, label: "+1 LIFE!" });
       }
 
       const pick = pool[Math.floor(Math.random() * pool.length)];
@@ -487,28 +616,30 @@
       floatingTexts.push({ text, x, y, color, life: 55, maxLife: 55 });
     }
 
-    function spawnImpactSparks(x, y, color, count = 16) {
+    function spawnImpactSparks(x, y, color, count = 14) {
       for (let i = 0; i < count; i++) {
+        if (particles.length >= MAX_TOTAL_PARTICLES) break;
         const angle = Math.random() * Math.PI * 2;
-        const speed = 2.2 + Math.random() * 5.2;
+        const speed = 2.2 + Math.random() * 5;
         particles.push({
           type: "spark",
           x,
           y,
           vx: Math.cos(angle) * speed,
           vy: Math.sin(angle) * speed,
-          size: 2 + Math.random() * 2,
-          life: 16 + Math.random() * 14,
-          maxLife: 30,
+          size: 1.8 + Math.random() * 1.8,
+          life: 16 + Math.random() * 12,
+          maxLife: 28,
           color: i % 3 === 0 ? "#ffffff" : (i % 3 === 1 ? "#fb923c" : color)
         });
       }
     }
 
-    function spawnRockShards(x, y, count = 10, maxRadius = 7) {
+    function spawnRockShards(x, y, count = 8, maxRadius = 6) {
       for (let i = 0; i < count; i++) {
+        if (particles.length >= MAX_TOTAL_PARTICLES) break;
         const angle = Math.random() * Math.PI * 2;
-        const speed = 1.4 + Math.random() * 4.2;
+        const speed = 1.4 + Math.random() * 4;
         particles.push({
           type: "rock",
           x: x + (Math.random() - 0.5) * 10,
@@ -518,49 +649,47 @@
           size: 3 + Math.random() * maxRadius,
           angle: Math.random() * Math.PI * 2,
           rotSpeed: (Math.random() - 0.5) * 0.22,
-          shape: createMeteorShape(6),
-          life: 28 + Math.random() * 18,
-          maxLife: 46,
-          color: Math.random() < 0.5 ? "#64748b" : "#475569"
+          shape: shardShapes[i % shardShapes.length],
+          life: 26 + Math.random() * 16,
+          maxLife: 42,
+          color: i % 2 === 0 ? "#64748b" : "#475569"
         });
       }
     }
 
+    const EMBER_COLORS = ["#fb923c", "#f97316", "#e879f9", "#fde047"];
     function spawnReentryTrail(m) {
+      if (particles.length >= MAX_AMBIENT_PARTICLES) return;
+
       const speed = Math.hypot(m.vx, m.vy) || 1;
       const backX = -m.vx / speed;
       const backY = -m.vy / speed;
 
-      // Drifting dark smoke puff behind meteor
-      if (frameCount % 3 === 0) {
-        particles.push({
-          type: "smoke",
-          x: m.x + backX * (m.radius * 0.55) + (Math.random() - 0.5) * m.radius * 0.6,
-          y: m.y + backY * (m.radius * 0.55) + (Math.random() - 0.5) * m.radius * 0.4,
-          vx: backX * (0.6 + Math.random() * 0.8) + (Math.random() - 0.5) * 0.35,
-          vy: backY * (0.6 + Math.random() * 0.8),
-          size: m.radius * (0.28 + Math.random() * 0.24),
-          life: 26 + Math.random() * 14,
-          maxLife: 40,
-          color: "rgba(90, 72, 110, 0.38)"
-        });
-      }
+      // Drifting dark smoke puff
+      particles.push({
+        type: "smoke",
+        x: m.x + backX * (m.radius * 0.5) + (Math.random() - 0.5) * m.radius * 0.5,
+        y: m.y + backY * (m.radius * 0.5) + (Math.random() - 0.5) * m.radius * 0.4,
+        vx: backX * (0.6 + Math.random() * 0.7) + (Math.random() - 0.5) * 0.3,
+        vy: backY * (0.6 + Math.random() * 0.7),
+        size: m.radius * (0.26 + Math.random() * 0.2),
+        life: 24 + Math.random() * 10,
+        maxLife: 34,
+        color: "rgba(90, 72, 110, 0.34)"
+      });
 
-      // Fiery orange & neon-violet reentry embers
-      if (frameCount % 2 === 0) {
-        const emberColors = ["#fb923c", "#f97316", "#e879f9", "#fde047"];
-        particles.push({
-          type: "ember",
-          x: m.x + backX * (m.radius * 0.35) + (Math.random() - 0.5) * m.radius * 0.85,
-          y: m.y + backY * (m.radius * 0.35) + (Math.random() - 0.5) * m.radius * 0.5,
-          vx: backX * (1.2 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.5,
-          vy: backY * (1.2 + Math.random() * 1.4),
-          size: 1.8 + Math.random() * 2.2,
-          life: 14 + Math.random() * 12,
-          maxLife: 26,
-          color: emberColors[Math.floor(Math.random() * emberColors.length)]
-        });
-      }
+      // Fiery reentry ember
+      particles.push({
+        type: "ember",
+        x: m.x + backX * (m.radius * 0.35) + (Math.random() - 0.5) * m.radius * 0.8,
+        y: m.y + backY * (m.radius * 0.35) + (Math.random() - 0.5) * m.radius * 0.4,
+        vx: backX * (1.2 + Math.random() * 1.3) + (Math.random() - 0.5) * 0.45,
+        vy: backY * (1.2 + Math.random() * 1.3),
+        size: 1.8 + Math.random() * 2,
+        life: 14 + Math.random() * 10,
+        maxLife: 24,
+        color: EMBER_COLORS[Math.floor(Math.random() * EMBER_COLORS.length)]
+      });
     }
 
     function updateHighScore() {
@@ -570,59 +699,71 @@
       }
     }
 
-    // 5. Update Logic (60 FPS)
-    function update() {
-      frameCount++;
+    // 6. Frame-Rate Independent Update Logic (dt = 1.0 at 60 FPS)
+    function update(dt) {
+      frameTime += dt;
 
       const starMultiplier = gameState === "playing" ? 1 : 2.2;
-      stars.forEach((s) => {
-        s.y += s.speed * starMultiplier;
+      for (let i = 0; i < stars.length; i++) {
+        const s = stars[i];
+        s.y += s.speed * starMultiplier * dt;
         if (s.y > canvas.height) {
           s.y = -4;
           s.x = Math.random() * canvas.width;
         }
-      });
+      }
 
-      // Update particles (sparks, stone shards, smoke, embers)
-      particles.forEach((p) => {
-        p.x += p.vx;
-        p.y += p.vy;
-        p.life--;
-        if (p.type === "rock") {
-          p.angle += p.rotSpeed;
-          p.vx *= 0.985;
-          p.vy *= 0.985;
-        } else if (p.type === "smoke") {
-          p.size += 0.25;
-        } else if (p.type === "spark") {
-          p.vx *= 0.95;
-          p.vy *= 0.95;
+      // In-place particle updates (no garbage-collecting .filter() arrays)
+      const rockDrag = Math.pow(0.985, dt);
+      const sparkDrag = Math.pow(0.95, dt);
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.life -= dt;
+        if (p.life <= 0) {
+          particles.splice(i, 1);
+          continue;
         }
-      });
-      particles = particles.filter((p) => p.life > 0);
+        if (p.type === "rock") {
+          p.angle += p.rotSpeed * dt;
+          p.vx *= rockDrag;
+          p.vy *= rockDrag;
+        } else if (p.type === "smoke") {
+          p.size += 0.22 * dt;
+        } else if (p.type === "spark") {
+          p.vx *= sparkDrag;
+          p.vy *= sparkDrag;
+        }
+      }
 
-      // Update expanding shockwaves
-      shockwaves.forEach((sw) => {
-        sw.life--;
+      for (let i = shockwaves.length - 1; i >= 0; i--) {
+        const sw = shockwaves[i];
+        sw.life -= dt;
+        if (sw.life <= 0) {
+          shockwaves.splice(i, 1);
+          continue;
+        }
         const progress = 1 - sw.life / sw.maxLife;
-        sw.radius = 6 + (sw.maxRadius - 6) * (1 - Math.pow(1 - progress, 2));
-      });
-      shockwaves = shockwaves.filter((sw) => sw.life > 0);
+        sw.radius = 6 + (sw.maxRadius - 6) * (1 - (1 - progress) * (1 - progress));
+      }
 
-      // Update muzzle flashes
-      muzzleFlashes.forEach((mf) => mf.life--);
-      muzzleFlashes = muzzleFlashes.filter((mf) => mf.life > 0);
+      for (let i = muzzleFlashes.length - 1; i >= 0; i--) {
+        muzzleFlashes[i].life -= dt;
+        if (muzzleFlashes[i].life <= 0) muzzleFlashes.splice(i, 1);
+      }
 
-      floatingTexts.forEach((ft) => {
-        ft.y -= 1.1;
-        ft.life--;
-      });
-      floatingTexts = floatingTexts.filter((ft) => ft.life > 0);
+      for (let i = floatingTexts.length - 1; i >= 0; i--) {
+        const ft = floatingTexts[i];
+        ft.y -= 1.1 * dt;
+        ft.life -= dt;
+        if (ft.life <= 0) floatingTexts.splice(i, 1);
+      }
 
-      if (shakeTimer > 0) shakeTimer--;
+      if (shakeTimer > 0) shakeTimer = Math.max(0, shakeTimer - dt);
 
       if (gameState === "loading") {
-        loadProgress += 1.25;
+        loadProgress += 1.4 * dt;
         if (loadProgress >= 100) {
           loadProgress = 100;
           gameState = "title";
@@ -632,11 +773,10 @@
 
       if (gameState !== "playing") return;
 
-      playFrames++;
+      playFrames += dt;
       const elapsedSeconds = playFrames / 60;
 
-      // Smoothly recover ship firing recoil
-      if (player.recoil > 0.05) player.recoil *= 0.72;
+      if (player.recoil > 0.05) player.recoil *= Math.pow(0.72, dt);
       else player.recoil = 0;
 
       // Spawn a Power-Up Orb every 7 seconds
@@ -645,12 +785,12 @@
         nextPowerupTime = elapsedSeconds + POWERUP_INTERVAL;
       }
 
-      if (player.invulnTimer > 0) player.invulnTimer--;
-      if (player.tripleTimer > 0) player.tripleTimer--;
-      if (player.rapidTimer > 0) player.rapidTimer--;
+      if (player.invulnTimer > 0) player.invulnTimer = Math.max(0, player.invulnTimer - dt);
+      if (player.tripleTimer > 0) player.tripleTimer = Math.max(0, player.tripleTimer - dt);
+      if (player.rapidTimer > 0) player.rapidTimer = Math.max(0, player.rapidTimer - dt);
 
-      if (keys["ArrowLeft"] || keys["KeyA"]) player.x -= player.speed;
-      if (keys["ArrowRight"] || keys["KeyD"]) player.x += player.speed;
+      if (keys["ArrowLeft"] || keys["KeyA"]) player.x -= player.speed * dt;
+      if (keys["ArrowRight"] || keys["KeyD"]) player.x += player.speed * dt;
 
       const halfW = player.width / 2;
       if (player.x < halfW) player.x = halfW;
@@ -658,29 +798,33 @@
 
       if (keys["Space"] || leftClickFiring || touchActive) shoot();
 
-      // Update plasma lasers
-      bullets.forEach((b) => {
-        b.x += b.vx;
-        b.y -= b.vy;
-        b.age++;
-      });
-      bullets = bullets.filter((b) => b.y + b.len > -10 && b.x > -30 && b.x < canvas.width + 30);
+      // Update plasma lasers in-place
+      for (let i = bullets.length - 1; i >= 0; i--) {
+        const b = bullets[i];
+        b.x += b.vx * dt;
+        b.y -= b.vy * dt;
+        if (b.y + b.len < -10 || b.x < -30 || b.x > canvas.width + 30) {
+          bullets.splice(i, 1);
+        }
+      }
 
       // Update power-up orbs
       for (let i = powerups.length - 1; i >= 0; i--) {
         const orb = powerups[i];
-        orb.age++;
-        orb.y += orb.vy;
+        orb.age += dt;
+        orb.y += orb.vy * dt;
         if (orb.waveAmp > 0) {
-          orb.x += Math.sin(orb.age * 0.08) * orb.waveAmp;
+          orb.x += Math.sin(orb.age * 0.08) * orb.waveAmp * dt;
           orb.x = Math.max(orb.radius + 8, Math.min(canvas.width - orb.radius - 8, orb.x));
         }
 
-        const dist = Math.hypot(player.x - orb.x, player.y - orb.y);
-        if (dist < orb.radius + 20) {
+        const dx = player.x - orb.x;
+        const dy = player.y - orb.y;
+        const pickupR = orb.radius + 20;
+        if (dx * dx + dy * dy < pickupR * pickupR) {
           powerups.splice(i, 1);
           playSound("powerup");
-          spawnImpactSparks(orb.x, orb.y, orb.color, 18);
+          spawnImpactSparks(orb.x, orb.y, orb.color, 14);
           addShockwave(orb.x, orb.y, 44, orb.color, 2.5);
           addFloatingText(orb.label, player.x, player.y - 36, orb.color);
 
@@ -698,18 +842,24 @@
 
       // Spawn meteors
       const spawnInterval = Math.max(24, 60 - Math.floor(score / 150) * 4);
-      spawnTimer++;
+      spawnTimer += dt;
       if (spawnTimer >= spawnInterval) {
         spawnMeteor();
         spawnTimer = 0;
       }
 
-      // Update meteors + atmospheric reentry trails
-      meteors.forEach((m) => {
-        m.x += m.vx;
-        m.y += m.vy;
-        m.angle += m.rotSpeed;
-        spawnReentryTrail(m);
+      // Update meteors + collisions
+      for (let i = meteors.length - 1; i >= 0; i--) {
+        const m = meteors[i];
+        m.x += m.vx * dt;
+        m.y += m.vy * dt;
+        m.angle += m.rotSpeed * dt;
+
+        m.trailTimer += dt;
+        if (m.trailTimer >= 3.2) {
+          m.trailTimer = 0;
+          spawnReentryTrail(m);
+        }
 
         if (m.x - m.radius < 0) {
           m.x = m.radius;
@@ -718,18 +868,21 @@
           m.x = canvas.width - m.radius;
           m.vx *= -1;
         }
-      });
-      meteors = meteors.filter((m) => m.y - m.radius < canvas.height + 24);
 
-      // Meteor collisions
-      for (let i = meteors.length - 1; i >= 0; i--) {
-        const m = meteors[i];
+        if (m.y - m.radius > canvas.height + 24) {
+          meteors.splice(i, 1);
+          continue;
+        }
+
+        // Check laser collisions (squared distance avoids slow Math.hypot in inner loop)
         let hitBullet = null;
-
+        const hitR = m.radius + 7;
+        const hitR2 = hitR * hitR;
         for (let j = bullets.length - 1; j >= 0; j--) {
           const b = bullets[j];
-          const dist = Math.hypot(b.x - m.x, b.y - m.y);
-          if (dist < m.radius + 7) {
+          const dx = b.x - m.x;
+          const dy = b.y - m.y;
+          if (dx * dx + dy * dy < hitR2) {
             hitBullet = b;
             bullets.splice(j, 1);
             break;
@@ -740,38 +893,21 @@
           meteors.splice(i, 1);
           playSound("explode");
 
-          // White-hot plasma burst, shockwave ring, directional sparks & tumbling stone shards
-          const impactX = (m.x + hitBullet.x) / 2;
-          const impactY = (m.y + hitBullet.y) / 2;
+          const impactX = (m.x + hitBullet.x) * 0.5;
+          const impactY = (m.y + hitBullet.y) * 0.5;
           addShockwave(m.x, m.y, m.size === "large" ? 56 : 34, hitBullet.color, m.size === "large" ? 4 : 2.8);
-          addShockwave(impactX, impactY, m.size === "large" ? 28 : 18, "#ffffff", 3);
-          spawnImpactSparks(impactX, impactY, hitBullet.color, m.size === "large" ? 20 : 12);
-          spawnRockShards(m.x, m.y, m.size === "large" ? 11 : 6, m.size === "large" ? 6 : 4);
+          addShockwave(impactX, impactY, m.size === "large" ? 26 : 16, "#ffffff", 3);
+          spawnImpactSparks(impactX, impactY, hitBullet.color, m.size === "large" ? 16 : 10);
+          spawnRockShards(m.x, m.y, m.size === "large" ? 9 : 5, m.size === "large" ? 6 : 4);
 
           if (m.size === "large") {
             score += 10;
             const fragRadius = 14;
+            const s1 = meteorSprites.small[Math.floor(Math.random() * meteorSprites.small.length)];
+            const s2 = meteorSprites.small[Math.floor(Math.random() * meteorSprites.small.length)];
             meteors.push(
-              {
-                x: m.x - 11, y: m.y, radius: fragRadius,
-                vx: -2.1, vy: m.vy + 0.55,
-                angle: Math.random() * Math.PI * 2, rotSpeed: -0.09,
-                shape: createMeteorShape(9),
-                craters: createMeteorCraters(fragRadius, 2),
-                cracks: createMeteorCracks(fragRadius, 2),
-                pulseOffset: Math.random() * Math.PI * 2,
-                size: "small"
-              },
-              {
-                x: m.x + 11, y: m.y, radius: fragRadius,
-                vx: 2.1, vy: m.vy + 0.55,
-                angle: Math.random() * Math.PI * 2, rotSpeed: 0.09,
-                shape: createMeteorShape(9),
-                craters: createMeteorCraters(fragRadius, 2),
-                cracks: createMeteorCracks(fragRadius, 2),
-                pulseOffset: Math.random() * Math.PI * 2,
-                size: "small"
-              }
+              { x: m.x - 11, y: m.y, radius: fragRadius, vx: -2.1, vy: m.vy + 0.55, angle: Math.random() * Math.PI * 2, rotSpeed: -0.09, trailTimer: 0, sprite: s1, size: "small" },
+              { x: m.x + 11, y: m.y, radius: fragRadius, vx:  2.1, vy: m.vy + 0.55, angle: Math.random() * Math.PI * 2, rotSpeed:  0.09, trailTimer: 1.5, sprite: s2, size: "small" }
             );
           } else {
             score += 20;
@@ -780,11 +916,14 @@
           continue;
         }
 
+        // Check player collision
         if (player.invulnTimer === 0) {
-          const playerDist = Math.hypot(player.x - m.x, player.y - m.y);
-          if (playerDist < m.radius + 16) {
+          const pdx = player.x - m.x;
+          const pdy = player.y - m.y;
+          const pHitR = m.radius + 16;
+          if (pdx * pdx + pdy * pdy < pHitR * pHitR) {
             meteors.splice(i, 1);
-            spawnRockShards(m.x, m.y, 9, 5);
+            spawnRockShards(m.x, m.y, 8, 5);
 
             if (player.shield) {
               player.shield = false;
@@ -792,7 +931,7 @@
               shakeTimer = 8;
               playSound("shieldBreak");
               addShockwave(player.x, player.y, 58, "#c084fc", 4);
-              spawnImpactSparks(player.x, player.y, "#a855f7", 20);
+              spawnImpactSparks(player.x, player.y, "#a855f7", 16);
               addFloatingText("SHIELD BLOCKED!", player.x, player.y - 38, "#c084fc");
             } else {
               lives -= 1;
@@ -800,7 +939,7 @@
               shakeTimer = 14;
               playSound("hit");
               addShockwave(player.x, player.y, 52, "#f43f5e", 4);
-              spawnImpactSparks(player.x, player.y, "#f43f5e", 22);
+              spawnImpactSparks(player.x, player.y, "#f43f5e", 18);
               if (lives <= 0) {
                 updateHighScore();
                 gameState = "gameover";
@@ -811,18 +950,19 @@
       }
     }
 
-    // 6. Custom Drawing Helpers
+    // 7. Fast Drawing Helpers (Zero shadowBlur in Gameplay)
     function drawShip(cx, cy, scale = 1, angle = 0) {
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(angle);
       ctx.scale(scale, scale);
 
-      // Twin side & central glowing magenta thrusters
-      const mainFlame = 14 + Math.random() * 10;
-      const sideFlame = 8 + Math.random() * 6;
-      ctx.shadowColor = "#e879f9";
-      ctx.shadowBlur = 14;
+      // Soft thruster glow sprite (replaces slow shadowBlur)
+      const mainFlame = 14 + Math.random() * 9;
+      const sideFlame = 8 + Math.random() * 5;
+      ctx.globalCompositeOperation = "lighter";
+      ctx.drawImage(glowSprites.magenta, -24, 2, 48, 42);
+      ctx.globalCompositeOperation = "source-over";
 
       ctx.fillStyle = "#d946ef";
       ctx.beginPath();
@@ -832,7 +972,6 @@
       ctx.closePath();
       ctx.fill();
 
-      // Inner white-hot thruster core
       ctx.fillStyle = "#ffffff";
       ctx.beginPath();
       ctx.moveTo(-2.5, 16);
@@ -841,24 +980,23 @@
       ctx.closePath();
       ctx.fill();
 
-      // Side booster flames
       ctx.fillStyle = "#f0abfc";
-      [-10, 10].forEach((tx) => {
-        ctx.beginPath();
-        ctx.moveTo(tx - 2.2, 15);
-        ctx.lineTo(tx + 2.2, 15);
-        ctx.lineTo(tx, 15 + sideFlame);
-        ctx.closePath();
-        ctx.fill();
-      });
-      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      ctx.moveTo(-12.2, 15);
+      ctx.lineTo(-7.8, 15);
+      ctx.lineTo(-10, 15 + sideFlame);
+      ctx.moveTo(7.8, 15);
+      ctx.lineTo(12.2, 15);
+      ctx.lineTo(10, 15 + sideFlame);
+      ctx.closePath();
+      ctx.fill();
 
       // Wing laser cannons
       ctx.fillStyle = "#c084fc";
       ctx.fillRect(-17.5, -10, 3, 14);
       ctx.fillRect(14.5, -10, 3, 14);
 
-      // Outer swept wings (purple armor plates)
+      // Outer swept wings
       ctx.fillStyle = "#9333ea";
       ctx.beginPath();
       ctx.moveTo(0, -14);
@@ -870,7 +1008,7 @@
       ctx.closePath();
       ctx.fill();
 
-      // Sleek white central fuselage
+      // Central fuselage
       ctx.fillStyle = "#f8fafc";
       ctx.beginPath();
       ctx.moveTo(0, -24);
@@ -881,11 +1019,8 @@
       ctx.closePath();
       ctx.fill();
 
-      // Neon purple cockpit canopy with glass highlight
-      const cockpitGrad = ctx.createLinearGradient(0, -14, 0, 4);
-      cockpitGrad.addColorStop(0, "#e879f9");
-      cockpitGrad.addColorStop(1, "#581c87");
-      ctx.fillStyle = cockpitGrad;
+      // Neon purple cockpit canopy
+      ctx.fillStyle = "#a855f7";
       ctx.beginPath();
       ctx.moveTo(0, -14);
       ctx.lineTo(-4.5, 2);
@@ -894,7 +1029,7 @@
       ctx.closePath();
       ctx.fill();
 
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.7)";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.75)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, -11);
@@ -905,222 +1040,142 @@
     }
 
     function drawMuzzleFlashes() {
-      muzzleFlashes.forEach((mf) => {
+      if (muzzleFlashes.length === 0) return;
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+
+      for (let i = 0; i < muzzleFlashes.length; i++) {
+        const mf = muzzleFlashes[i];
         const ratio = mf.life / mf.maxLife;
         const fx = player.x + mf.offsetX;
         const fy = player.y + player.recoil + mf.offsetY;
-        const outerR = (10 + Math.random() * 4) * ratio;
+        const outerR = (11 + Math.random() * 3) * ratio;
+
+        ctx.globalAlpha = ratio;
+        const gSize = outerR * 3.4;
+        ctx.drawImage(mf.glowSprite, fx - gSize / 2, fy - gSize / 2, gSize, gSize);
 
         ctx.save();
         ctx.translate(fx, fy);
         ctx.rotate(mf.rot);
-        ctx.globalAlpha = ratio;
-        ctx.shadowColor = mf.color;
-        ctx.shadowBlur = 16;
-
-        // 8-point starburst flare
         ctx.fillStyle = mf.color;
         ctx.beginPath();
-        const spikes = 8;
-        for (let i = 0; i < spikes * 2; i++) {
-          const r = i % 2 === 0 ? outerR : outerR * 0.34;
-          const a = (i / (spikes * 2)) * Math.PI * 2;
-          if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        for (let k = 0; k < 16; k++) {
+          const r = k % 2 === 0 ? outerR : outerR * 0.34;
+          const a = (k / 16) * Math.PI * 2;
+          if (k === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
           else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
         }
         ctx.closePath();
         ctx.fill();
 
-        // White-hot center core
         ctx.fillStyle = "#ffffff";
         ctx.beginPath();
         ctx.arc(0, 0, outerR * 0.38, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
-      });
-    }
-
-    function drawPlasmaLaser(b) {
-      const angle = Math.atan2(b.vx, b.vy);
-      ctx.save();
-      ctx.translate(b.x, b.y);
-      ctx.rotate(angle);
-
-      // Tapered glowing plasma tail
-      const tailGrad = ctx.createLinearGradient(0, -4, 0, b.len + 18);
-      tailGrad.addColorStop(0, b.color);
-      tailGrad.addColorStop(0.55, b.glow);
-      tailGrad.addColorStop(1, "rgba(192, 38, 211, 0)");
-
-      ctx.shadowColor = b.glow;
-      ctx.shadowBlur = 18;
-      ctx.fillStyle = tailGrad;
-      ctx.beginPath();
-      ctx.moveTo(0, -6);
-      ctx.lineTo(b.width * 1.15, 5);
-      ctx.lineTo(b.width * 0.55, b.len);
-      ctx.lineTo(0, b.len + 18);
-      ctx.lineTo(-b.width * 0.55, b.len);
-      ctx.lineTo(-b.width * 1.15, 5);
-      ctx.closePath();
-      ctx.fill();
-
-      // Blinding white-hot core
-      ctx.shadowColor = "#ffffff";
-      ctx.shadowBlur = 8;
-      ctx.fillStyle = "#ffffff";
-      ctx.beginPath();
-      ctx.moveTo(0, -4);
-      ctx.lineTo(b.width * 0.45, 5);
-      ctx.lineTo(b.width * 0.2, b.len - 2);
-      ctx.lineTo(0, b.len + 4);
-      ctx.lineTo(-b.width * 0.2, b.len - 2);
-      ctx.lineTo(-b.width * 0.45, 5);
-      ctx.closePath();
-      ctx.fill();
-
-      // Crackling electric energy ripple along the bolt
-      ctx.shadowColor = b.color;
-      ctx.shadowBlur = 8;
-      ctx.strokeStyle = "#fae8ff";
-      ctx.lineWidth = 1.25;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      const segs = 5;
-      for (let s = 1; s <= segs; s++) {
-        const sy = (s / segs) * (b.len + 6);
-        const jitter = (Math.random() - 0.5) * b.width * 2.2;
-        ctx.lineTo(jitter, sy);
       }
-      ctx.stroke();
-
       ctx.restore();
     }
 
-    function drawRealisticMeteor(m) {
-      const speed = Math.hypot(m.vx, m.vy) || 1;
-      const backX = -m.vx / speed;
-      const backY = -m.vy / speed;
-
-      // Fiery reentry glow halo behind the meteor
+    function drawPlasmaLasers() {
+      if (bullets.length === 0) return;
       ctx.save();
-      const trailGrad = ctx.createRadialGradient(
-        m.x + backX * m.radius * 0.4,
-        m.y + backY * m.radius * 0.4,
-        m.radius * 0.3,
-        m.x + backX * m.radius * 1.1,
-        m.y + backY * m.radius * 1.1,
-        m.radius * 1.9
-      );
-      trailGrad.addColorStop(0, "rgba(251, 146, 60, 0.42)");
-      trailGrad.addColorStop(0.5, "rgba(217, 70, 239, 0.22)");
-      trailGrad.addColorStop(1, "rgba(9, 3, 20, 0)");
-      ctx.fillStyle = trailGrad;
-      ctx.beginPath();
-      ctx.arc(m.x + backX * m.radius * 0.6, m.y + backY * m.radius * 0.6, m.radius * 1.85, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      ctx.globalCompositeOperation = "lighter";
 
-      // Meteor rocky body
-      ctx.save();
-      ctx.translate(m.x, m.y);
-      ctx.rotate(m.angle);
+      for (let i = 0; i < bullets.length; i++) {
+        const b = bullets[i];
+        const angle = Math.atan2(b.vx, b.vy);
 
-      ctx.beginPath();
-      m.shape.forEach((mult, idx) => {
-        const a = (idx / m.shape.length) * Math.PI * 2;
-        const r = m.radius * mult;
-        const px = Math.cos(a) * r;
-        const py = Math.sin(a) * r;
-        if (idx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      ctx.closePath();
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        ctx.rotate(angle);
 
-      // 3D-shaded directional stone gradient
-      const stoneGrad = ctx.createRadialGradient(
-        -m.radius * 0.32,
-        -m.radius * 0.32,
-        m.radius * 0.08,
-        0,
-        0,
-        m.radius * 1.08
-      );
-      stoneGrad.addColorStop(0, "#94a3b8");
-      stoneGrad.addColorStop(0.45, "#64748b");
-      stoneGrad.addColorStop(0.82, "#334155");
-      stoneGrad.addColorStop(1, "#1e1b2e");
+        // Bright plasma head halo via cached glow sprite
+        ctx.drawImage(b.glowSprite, -14, -12, 28, 34);
 
-      ctx.fillStyle = stoneGrad;
-      ctx.fill();
-
-      // Clip interior details (craters + molten cracks) cleanly to the rock polygon
-      ctx.save();
-      ctx.clip();
-
-      // Indented craters with inner dark shadow & subtle lit bottom rim
-      m.craters.forEach((c) => {
-        ctx.fillStyle = "rgba(15, 23, 42, 0.65)";
+        // Wide translucent neon bloom body
+        ctx.fillStyle = b.glowColor;
         ctx.beginPath();
-        ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
+        ctx.moveTo(0, -6);
+        ctx.lineTo(b.width * 1.45, 5);
+        ctx.lineTo(b.width * 0.65, b.len);
+        ctx.lineTo(0, b.len + 18);
+        ctx.lineTo(-b.width * 0.65, b.len);
+        ctx.lineTo(-b.width * 1.45, 5);
+        ctx.closePath();
         ctx.fill();
 
-        ctx.strokeStyle = "rgba(226, 232, 240, 0.28)";
+        // Inner colored plasma layer
+        ctx.fillStyle = b.color;
+        ctx.beginPath();
+        ctx.moveTo(0, -5);
+        ctx.lineTo(b.width * 0.85, 5);
+        ctx.lineTo(b.width * 0.35, b.len - 2);
+        ctx.lineTo(0, b.len + 10);
+        ctx.lineTo(-b.width * 0.35, b.len - 2);
+        ctx.lineTo(-b.width * 0.85, 5);
+        ctx.closePath();
+        ctx.fill();
+
+        // Blinding white-hot core
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.moveTo(0, -4);
+        ctx.lineTo(b.width * 0.42, 5);
+        ctx.lineTo(b.width * 0.18, b.len - 3);
+        ctx.lineTo(0, b.len + 3);
+        ctx.lineTo(-b.width * 0.18, b.len - 3);
+        ctx.lineTo(-b.width * 0.42, 5);
+        ctx.closePath();
+        ctx.fill();
+
+        // Crackling electric energy ripple
+        ctx.strokeStyle = "rgba(250, 232, 255, 0.85)";
         ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.arc(c.x + 0.6, c.y + 0.6, c.r * 0.92, 0.2, Math.PI * 0.95);
-        ctx.stroke();
-      });
-
-      // Pulsing molten magenta-orange magma fissures
-      const heatPulse = 0.68 + Math.sin(frameCount * 0.14 + m.pulseOffset) * 0.32;
-      m.cracks.forEach((pts) => {
-        // Outer magenta heat glow
-        ctx.strokeStyle = `rgba(232, 121, 249, ${0.75 * heatPulse})`;
-        ctx.shadowColor = "#f97316";
-        ctx.shadowBlur = 10;
-        ctx.lineWidth = 2.6;
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        ctx.beginPath();
-        pts.forEach((pt, idx) => {
-          if (idx === 0) ctx.moveTo(pt.x, pt.y);
-          else ctx.lineTo(pt.x, pt.y);
-        });
+        ctx.moveTo(0, 0);
+        for (let s = 1; s <= 4; s++) {
+          ctx.lineTo((Math.random() - 0.5) * b.width * 2.1, (s / 4) * (b.len + 6));
+        }
         ctx.stroke();
 
-        // Inner bright orange-yellow molten core
-        ctx.shadowBlur = 0;
-        ctx.strokeStyle = `rgba(253, 186, 116, ${0.95 * heatPulse})`;
-        ctx.lineWidth = 1.1;
-        ctx.stroke();
-      });
-
-      ctx.restore();
-
-      // Subtle rim light stroke
-      ctx.strokeStyle = "rgba(216, 180, 254, 0.32)";
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
+        ctx.restore();
+      }
       ctx.restore();
     }
 
-    function drawPurpleNebulaGlow() {
-      const grad = ctx.createRadialGradient(canvas.width / 2, 260, 20, canvas.width / 2, 260, 260);
-      grad.addColorStop(0, "rgba(168, 85, 247, 0.22)");
-      grad.addColorStop(0.5, "rgba(192, 38, 211, 0.1)");
-      grad.addColorStop(1, "rgba(9, 3, 20, 0)");
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    function drawRealisticMeteors() {
+      for (let i = 0; i < meteors.length; i++) {
+        const m = meteors[i];
+        const speed = Math.hypot(m.vx, m.vy) || 1;
+        const backX = -m.vx / speed;
+        const backY = -m.vy / speed;
+
+        // Fast fiery reentry glow halo using cached sprite
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+        const glowSize = m.radius * 3.6;
+        const gx = m.x + backX * m.radius * 0.45 - glowSize / 2;
+        const gy = m.y + backY * m.radius * 0.45 - glowSize / 2;
+        ctx.drawImage(glowSprites.fire, gx, gy, glowSize, glowSize);
+        ctx.restore();
+
+        // Pre-rendered 3D cratered magma rock sprite
+        ctx.save();
+        ctx.translate(m.x, m.y);
+        ctx.rotate(m.angle);
+        const half = m.sprite.width / 2;
+        ctx.drawImage(m.sprite, -half, -half);
+        ctx.restore();
+      }
     }
 
     function drawLoadingScreen() {
-      drawPurpleNebulaGlow();
-
       ctx.fillStyle = "#e879f9";
       ctx.font = "bold 14px system-ui, sans-serif";
       ctx.textAlign = "left";
-      ctx.fillText("v3.0", 18, 28);
+      ctx.fillText("v3.1", 18, 28);
 
       ctx.fillStyle = "#f3e8ff";
       ctx.font = "bold 20px system-ui, sans-serif";
@@ -1138,8 +1193,6 @@
 
       ctx.strokeStyle = "#c084fc";
       ctx.lineWidth = 2.5;
-      ctx.shadowColor = "#a855f7";
-      ctx.shadowBlur = 12;
       ctx.strokeRect(barX, barY, barW, barH);
 
       const fillW = (barW - 6) * (loadProgress / 100);
@@ -1148,7 +1201,6 @@
       barGrad.addColorStop(1, "#e879f9");
       ctx.fillStyle = barGrad;
       ctx.fillRect(barX + 3, barY + 3, Math.max(0, fillW), barH - 6);
-      ctx.shadowBlur = 0;
 
       const shipX = barX + 12 + Math.max(0, fillW - 10);
       drawShip(shipX, barY + barH / 2, 0.72, Math.PI / 2);
@@ -1164,14 +1216,10 @@
     }
 
     function drawTitleScreen() {
-      drawPurpleNebulaGlow();
-
       // Animated purple lightning arcs
       ctx.save();
-      ctx.strokeStyle = `rgba(216, 180, 254, ${0.45 + Math.sin(frameCount * 0.25) * 0.35})`;
-      ctx.shadowColor = "#d946ef";
-      ctx.shadowBlur = 14;
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = `rgba(216, 180, 254, ${0.45 + Math.sin(frameTime * 0.25) * 0.35})`;
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
       ctx.moveTo(45, 115);
       ctx.lineTo(95, 95);
@@ -1187,10 +1235,12 @@
       // Title
       ctx.save();
       ctx.textAlign = "center";
-      ctx.shadowColor = "#c026d3";
-      ctx.shadowBlur = 22;
-      ctx.fillStyle = "#f5d0fe";
+      ctx.fillStyle = "rgba(192, 38, 211, 0.4)";
       ctx.font = "900 46px system-ui, sans-serif";
+      ctx.fillText("NEBULA", canvas.width / 2, 121);
+      ctx.fillText("STRIKER", canvas.width / 2, 171);
+
+      ctx.fillStyle = "#f5d0fe";
       ctx.fillText("NEBULA", canvas.width / 2, 118);
       ctx.fillText("STRIKER", canvas.width / 2, 168);
 
@@ -1201,7 +1251,7 @@
       ctx.restore();
 
       // Speed streaks behind hero ship
-      const hoverY = 278 + Math.sin(frameCount * 0.08) * 7;
+      const hoverY = 278 + Math.sin(frameTime * 0.08) * 7;
       ctx.save();
       ctx.strokeStyle = "rgba(217, 70, 239, 0.55)";
       ctx.lineWidth = 3;
@@ -1216,16 +1266,13 @@
       drawShip(canvas.width / 2, hoverY, 1.55, 0);
 
       // Pulsing [ START GAME ] button
-      const pulse = 0.75 + Math.sin(frameCount * 0.12) * 0.25;
+      const pulse = 0.75 + Math.sin(frameTime * 0.12) * 0.25;
       ctx.save();
       ctx.strokeStyle = `rgba(232, 121, 249, ${pulse})`;
-      ctx.shadowColor = "#d946ef";
-      ctx.shadowBlur = 16;
       ctx.lineWidth = 2.5;
-      ctx.strokeRect(startBtn.x, startBtn.y, startBtn.w, startBtn.h);
-
-      ctx.fillStyle = "rgba(126, 34, 206, 0.35)";
+      ctx.fillStyle = "rgba(126, 34, 206, 0.38)";
       ctx.fillRect(startBtn.x, startBtn.y, startBtn.w, startBtn.h);
+      ctx.strokeRect(startBtn.x, startBtn.y, startBtn.w, startBtn.h);
 
       ctx.fillStyle = "#fae8ff";
       ctx.font = "bold 20px system-ui, sans-serif";
@@ -1259,7 +1306,7 @@
       ctx.fillText("PLAYER 1", canvas.width - 16, canvas.height - 15);
 
       if (showHighScoresModal) {
-        ctx.fillStyle = "rgba(6, 2, 13, 0.88)";
+        ctx.fillStyle = "rgba(6, 2, 13, 0.9)";
         ctx.fillRect(40, 180, canvas.width - 80, 240);
         ctx.strokeStyle = "#e879f9";
         ctx.lineWidth = 2.5;
@@ -1281,20 +1328,15 @@
     }
 
     function drawPowerupOrb(orb) {
-      const pulse = 1 + Math.sin(orb.age * 0.18) * 0.1;
+      const pulse = 1 + Math.sin(orb.age * 0.18) * 0.08;
       ctx.save();
       ctx.translate(orb.x, orb.y);
       ctx.scale(pulse, pulse);
 
-      ctx.shadowColor = orb.glow;
-      ctx.shadowBlur = 18;
-      ctx.fillStyle = orb.color;
-      ctx.globalAlpha = 0.28;
-      ctx.beginPath();
-      ctx.arc(0, 0, orb.radius + 5, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.globalCompositeOperation = "lighter";
+      ctx.drawImage(orb.glowSprite, -30, -30, 60, 60);
+      ctx.globalCompositeOperation = "source-over";
 
-      ctx.globalAlpha = 1;
       ctx.fillStyle = orb.color;
       ctx.beginPath();
       ctx.arc(0, 0, orb.radius, 0, Math.PI * 2);
@@ -1304,7 +1346,6 @@
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      ctx.shadowBlur = 0;
       ctx.fillStyle = "#090314";
       ctx.font = "900 15px system-ui, sans-serif";
       ctx.textAlign = "center";
@@ -1322,8 +1363,7 @@
           label: "M",
           ratio: player.tripleTimer / TRIPLE_DURATION,
           timer: player.tripleTimer,
-          color: "#e879f9",
-          glow: "#c026d3"
+          color: "#e879f9"
         });
       }
 
@@ -1332,8 +1372,7 @@
           label: "R",
           ratio: player.rapidTimer / RAPID_DURATION,
           timer: player.rapidTimer,
-          color: "#38bdf8",
-          glow: "#0284c7"
+          color: "#38bdf8"
         });
       }
 
@@ -1364,11 +1403,8 @@
         ctx.lineWidth = 1;
         ctx.strokeRect(barX, y, barW, barH);
 
-        ctx.shadowColor = buff.glow;
-        ctx.shadowBlur = 8;
         ctx.fillStyle = buff.color;
         ctx.fillRect(barX, y, barW * buff.ratio, barH);
-        ctx.shadowBlur = 0;
 
         ctx.fillStyle = "#f3e8ff";
         ctx.font = "bold 10px system-ui, sans-serif";
@@ -1380,7 +1416,7 @@
 
     function drawHudMenuButton() {
       ctx.save();
-      ctx.fillStyle = "rgba(30, 10, 60, 0.8)";
+      ctx.fillStyle = "rgba(30, 10, 60, 0.85)";
       ctx.fillRect(hudMenuBtn.x, hudMenuBtn.y, hudMenuBtn.w, hudMenuBtn.h);
       ctx.strokeStyle = "#a855f7";
       ctx.lineWidth = 1.5;
@@ -1394,25 +1430,25 @@
       ctx.restore();
     }
 
-    // 7. Main Draw Loop
+    // 8. Main Draw Loop
     function draw() {
       ctx.save();
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       if (shakeTimer > 0) {
         const mag = shakeTimer * 0.45;
         ctx.translate((Math.random() - 0.5) * mag * 2, (Math.random() - 0.5) * mag * 2);
       }
 
-      // Subtle background nebula mist
-      drawPurpleNebulaGlow();
+      // Single fast blit for the pre-rendered cosmic nebula background
+      ctx.drawImage(bgCanvas, 0, 0);
 
       // Parallax stars
-      stars.forEach((s) => {
+      for (let i = 0; i < stars.length; i++) {
+        const s = stars[i];
         ctx.globalAlpha = s.alpha;
         ctx.fillStyle = s.color;
         ctx.fillRect(s.x, s.y, s.size, s.size);
-      });
+      }
       ctx.globalAlpha = 1;
 
       if (gameState === "loading") {
@@ -1427,88 +1463,88 @@
         return;
       }
 
-      // 1) Draw atmospheric smoke & embers behind meteors
-      particles.forEach((p) => {
-        if (p.type !== "smoke" && p.type !== "ember") return;
-        const alpha = Math.max(0, p.life / p.maxLife);
-        ctx.save();
-        ctx.globalAlpha = alpha;
+      // 1) Atmospheric smoke & embers behind meteors
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        if (p.type !== "smoke" && p.type !== "ember") continue;
+        ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
         ctx.fillStyle = p.color;
-        if (p.type === "smoke") {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // 2) Power-up orbs
+      for (let i = 0; i < powerups.length; i++) {
+        drawPowerupOrb(powerups[i]);
+      }
+
+      // 3) Upgraded plasma lasers
+      drawPlasmaLasers();
+
+      // 4) Realistic cratered molten meteors (pre-rendered sprites)
+      drawRealisticMeteors();
+
+      // 5) Expanding plasma impact shockwave rings (additive glow, no shadowBlur)
+      if (shockwaves.length > 0) {
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+        for (let i = 0; i < shockwaves.length; i++) {
+          const sw = shockwaves[i];
+          const alpha = Math.max(0, sw.life / sw.maxLife);
+
+          ctx.globalAlpha = alpha * 0.38;
+          ctx.strokeStyle = sw.color;
+          ctx.lineWidth = sw.lineWidth * 2.6 * alpha;
           ctx.beginPath();
-          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-          ctx.fill();
-        } else {
-          ctx.shadowColor = p.color;
-          ctx.shadowBlur = 8;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.globalAlpha = alpha;
+          ctx.lineWidth = sw.lineWidth * alpha;
+          ctx.stroke();
         }
         ctx.restore();
-      });
+      }
 
-      // 2) Draw Power-Up Orbs
-      powerups.forEach(drawPowerupOrb);
-
-      // 3) Draw Upgraded Plasma Lasers
-      bullets.forEach(drawPlasmaLaser);
-
-      // 4) Draw Realistic Cratered Molten Meteors
-      meteors.forEach(drawRealisticMeteor);
-
-      // 5) Draw Impact Shockwave Rings
-      shockwaves.forEach((sw) => {
-        const alpha = Math.max(0, sw.life / sw.maxLife);
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.strokeStyle = sw.color;
-        ctx.shadowColor = sw.color;
-        ctx.shadowBlur = 16;
-        ctx.lineWidth = sw.lineWidth * alpha;
-        ctx.beginPath();
-        ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      });
-
-      // 6) Draw Tumbling Stone Shards & Directional Impact Sparks
-      particles.forEach((p) => {
-        if (p.type !== "rock" && p.type !== "spark") return;
+      // 6) Tumbling stone shards & directional sparks
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        if (p.type !== "rock" && p.type !== "spark") continue;
         const alpha = Math.max(0, p.life / p.maxLife);
-        ctx.save();
         ctx.globalAlpha = alpha;
 
         if (p.type === "rock") {
+          ctx.save();
           ctx.translate(p.x, p.y);
           ctx.rotate(p.angle);
           ctx.beginPath();
-          p.shape.forEach((mult, idx) => {
-            const a = (idx / p.shape.length) * Math.PI * 2;
-            const r = p.size * mult;
-            if (idx === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          for (let k = 0; k < p.shape.length; k++) {
+            const a = (k / p.shape.length) * Math.PI * 2;
+            const r = p.size * p.shape[k];
+            if (k === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
             else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-          });
+          }
           ctx.closePath();
           ctx.fillStyle = p.color;
           ctx.fill();
           ctx.strokeStyle = "#94a3b8";
           ctx.lineWidth = 0.8;
           ctx.stroke();
+          ctx.restore();
         } else {
           ctx.strokeStyle = p.color;
-          ctx.shadowColor = p.color;
-          ctx.shadowBlur = 8;
-          ctx.lineWidth = p.size * 0.75;
+          ctx.lineWidth = p.size * 0.85;
           ctx.beginPath();
           ctx.moveTo(p.x, p.y);
           ctx.lineTo(p.x - p.vx * 2.2, p.y - p.vy * 2.2);
           ctx.stroke();
         }
-        ctx.restore();
-      });
+      }
+      ctx.globalAlpha = 1;
 
-      // 7) Player Starfighter + Muzzle Flashes + Energy Shield
+      // 7) Player starfighter + muzzle flashes + energy shield
       const showShip = gameState === "playing" && (player.invulnTimer === 0 || Math.floor(player.invulnTimer / 5) % 2 === 0);
       if (showShip) {
         const shipY = player.y + player.recoil;
@@ -1516,15 +1552,14 @@
         drawMuzzleFlashes();
 
         if (player.shield) {
+          const shieldR = 31 + Math.sin(frameTime * 0.15) * 2;
           ctx.save();
+          ctx.globalCompositeOperation = "lighter";
+          ctx.drawImage(glowSprites.violet, player.x - 42, shipY - 42, 84, 84);
           ctx.strokeStyle = "#c084fc";
-          ctx.shadowColor = "#a855f7";
-          ctx.shadowBlur = 18;
           ctx.lineWidth = 2.5;
-          ctx.fillStyle = "rgba(168, 85, 247, 0.12)";
           ctx.beginPath();
-          ctx.arc(player.x, shipY, 31 + Math.sin(frameCount * 0.15) * 2, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.arc(player.x, shipY, shieldR, 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         }
@@ -1535,15 +1570,15 @@
       }
 
       // Floating pickup announcements
-      floatingTexts.forEach((ft) => {
-        ctx.save();
+      for (let i = 0; i < floatingTexts.length; i++) {
+        const ft = floatingTexts[i];
         ctx.globalAlpha = Math.max(0, ft.life / ft.maxLife);
         ctx.fillStyle = ft.color;
         ctx.font = "bold 15px system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.fillText(ft.text, ft.x, ft.y);
-        ctx.restore();
-      });
+      }
+      ctx.globalAlpha = 1;
 
       ctx.restore();
 
@@ -1580,7 +1615,7 @@
 
       // Game Over Overlay
       if (gameState === "gameover") {
-        ctx.fillStyle = "rgba(6, 2, 13, 0.84)";
+        ctx.fillStyle = "rgba(6, 2, 13, 0.85)";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
         ctx.fillStyle = "#f43f5e";
@@ -1594,13 +1629,10 @@
 
         ctx.save();
         ctx.strokeStyle = "#e879f9";
-        ctx.shadowColor = "#d946ef";
-        ctx.shadowBlur = 14;
         ctx.lineWidth = 2;
-        ctx.fillStyle = "rgba(126, 34, 206, 0.42)";
+        ctx.fillStyle = "rgba(126, 34, 206, 0.45)";
         ctx.fillRect(gameOverRestartBtn.x, gameOverRestartBtn.y, gameOverRestartBtn.w, gameOverRestartBtn.h);
         ctx.strokeRect(gameOverRestartBtn.x, gameOverRestartBtn.y, gameOverRestartBtn.w, gameOverRestartBtn.h);
-        ctx.shadowBlur = 0;
         ctx.fillStyle = "#fae8ff";
         ctx.font = "bold 17px system-ui, sans-serif";
         ctx.textBaseline = "middle";
@@ -1622,14 +1654,18 @@
       }
     }
 
-    // 8. Main Game Loop
-    function gameLoop() {
-      update();
+    // 9. Delta-Time Game Loop
+    function gameLoop(timestamp) {
+      if (!lastTimestamp) lastTimestamp = timestamp;
+      const dt = Math.min(2, Math.max(0.1, (timestamp - lastTimestamp) / 16.6667));
+      lastTimestamp = timestamp;
+
+      update(dt);
       draw();
       requestAnimationFrame(gameLoop);
     }
 
-    gameLoop();
+    requestAnimationFrame(gameLoop);
   </script>
 </body>
 </html>
