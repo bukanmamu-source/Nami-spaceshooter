@@ -51,7 +51,7 @@
           osc.type = "triangle";
           osc.frequency.setValueAtTime(760, now);
           osc.frequency.exponentialRampToValueAtTime(240, now + 0.08);
-          gain.gain.setValueAtTime(0.1, now);
+          gain.gain.setValueAtTime(0.09, now);
           gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
           osc.start(now);
           osc.stop(now + 0.08);
@@ -59,7 +59,7 @@
           osc.type = "sawtooth";
           osc.frequency.setValueAtTime(175, now);
           osc.frequency.exponentialRampToValueAtTime(42, now + 0.16);
-          gain.gain.setValueAtTime(0.14, now);
+          gain.gain.setValueAtTime(0.13, now);
           gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
           osc.start(now);
           osc.stop(now + 0.16);
@@ -67,10 +67,26 @@
           osc.type = "square";
           osc.frequency.setValueAtTime(150, now);
           osc.frequency.linearRampToValueAtTime(55, now + 0.24);
-          gain.gain.setValueAtTime(0.16, now);
+          gain.gain.setValueAtTime(0.15, now);
           gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
           osc.start(now);
           osc.stop(now + 0.24);
+        } else if (type === "powerup") {
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(440, now);
+          osc.frequency.exponentialRampToValueAtTime(880, now + 0.14);
+          gain.gain.setValueAtTime(0.14, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+          osc.start(now);
+          osc.stop(now + 0.18);
+        } else if (type === "shieldBreak") {
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(520, now);
+          osc.frequency.exponentialRampToValueAtTime(140, now + 0.2);
+          gain.gain.setValueAtTime(0.14, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+          osc.start(now);
+          osc.stop(now + 0.2);
         } else if (type === "start") {
           osc.type = "sine";
           osc.frequency.setValueAtTime(330, now);
@@ -90,24 +106,35 @@
     let showHighScoresModal = false;
 
     const tips = [
-      "TIP: Large meteors split into 2 fast fragments!",
-      "TIP: Move with Mouse or A/D, Left-Click or Space to fire!",
-      "TIP: Small meteor fragments award double points (+20)!"
+      "TIP: Catch Magenta Orbs for Multi-Laser triple shots!",
+      "TIP: A glowing power-up orb drops every 7 seconds!",
+      "TIP: Move with Mouse or A/D, Left-Click or Space to fire!"
     ];
     const activeTip = tips[Math.floor(Math.random() * tips.length)];
 
     const player = {
       x: canvas.width / 2,
-      y: canvas.height - 64,
+      y: canvas.height - 82, // Room underneath for horizontal power-up bars
       width: 38,
       height: 40,
       speed: 6.5,
-      invulnTimer: 0
+      invulnTimer: 0,
+      shield: false,
+      tripleTimer: 0,
+      rapidTimer: 0
     };
+
+    const BASE_COOLDOWN = 220;
+    const RAPID_COOLDOWN = 100;
+    const TRIPLE_DURATION = 300; // 5 seconds at 60 FPS
+    const RAPID_DURATION = 240;  // 4 seconds at 60 FPS
+    const POWERUP_INTERVAL = 7;  // Spawn a power-up orb every 7 seconds
 
     let bullets = [];
     let meteors = [];
+    let powerups = [];
     let particles = [];
+    let floatingTexts = [];
     let score = 0;
     let highScore = 0;
     try { highScore = Number(localStorage.getItem("nebulaStrikerHighScore") || 0); } catch (_) {}
@@ -115,17 +142,17 @@
     let spawnTimer = 0;
     let shakeTimer = 0;
     let lastShotTime = 0;
-    const SHOOT_COOLDOWN = 220;
+    let playFrames = 0;
+    let nextPowerupTime = POWERUP_INTERVAL;
 
     const keys = {};
     let leftClickFiring = false;
     let touchActive = false;
 
-    // UI Button bounds on Title Screen
     const startBtn = { x: canvas.width / 2 - 110, y: 390, w: 220, h: 46 };
     const highScoreBtn = { x: canvas.width / 2 - 90, y: 448, w: 180, h: 32 };
 
-    // Scrolling purple/white parallax starfield
+    // Scrolling parallax starfield
     const stars = Array.from({ length: 70 }, () => {
       const layer = Math.random() < 0.35 ? 2 : 1;
       return {
@@ -138,7 +165,7 @@
       };
     });
 
-    // 3. Controls
+    // 3. Controls (Mouse Hover + Left-Click Shoot + Keyboard + Touch)
     window.addEventListener("keydown", (e) => {
       if (["ArrowLeft", "ArrowRight", "Space", "Enter"].includes(e.code)) e.preventDefault();
       keys[e.code] = true;
@@ -179,7 +206,6 @@
       const pt = getCanvasCoords(e);
 
       if (gameState === "loading") {
-        // Allow tapping to finish loading immediately
         loadProgress = 100;
         gameState = "title";
         return;
@@ -205,7 +231,6 @@
         return;
       }
 
-      // Playing state
       if (e.pointerType === "mouse") {
         player.x = pt.x;
         if (e.button === 0) {
@@ -238,32 +263,54 @@
     function startNewGame() {
       bullets = [];
       meteors = [];
+      powerups = [];
       particles = [];
+      floatingTexts = [];
       score = 0;
       lives = 3;
       spawnTimer = 0;
       shakeTimer = 0;
       lastShotTime = 0;
+      playFrames = 0;
+      nextPowerupTime = POWERUP_INTERVAL;
       leftClickFiring = false;
       touchActive = false;
       player.x = canvas.width / 2;
       player.invulnTimer = 0;
+      player.shield = false;
+      player.tripleTimer = 0;
+      player.rapidTimer = 0;
       gameState = "playing";
       playSound("start");
     }
 
     function shoot() {
       const now = Date.now();
-      if (now - lastShotTime < SHOOT_COOLDOWN) return;
+      const cooldown = player.rapidTimer > 0 ? RAPID_COOLDOWN : BASE_COOLDOWN;
+      if (now - lastShotTime < cooldown) return;
       lastShotTime = now;
 
-      bullets.push({
-        x: player.x - 2,
-        y: player.y - 26,
-        width: 4,
-        height: 16,
-        speed: 10
-      });
+      const color = player.rapidTimer > 0 ? "#38bdf8" : "#f0abfc";
+      const glow = player.rapidTimer > 0 ? "#0284c7" : "#d946ef";
+
+      if (player.tripleTimer > 0) {
+        bullets.push(
+          { x: player.x - 2, y: player.y - 26, width: 4, height: 16, vx: 0, speed: 10.5, color, glow },
+          { x: player.x - 10, y: player.y - 20, width: 4, height: 15, vx: -2.2, speed: 10, color, glow },
+          { x: player.x + 6, y: player.y - 20, width: 4, height: 15, vx: 2.2, speed: 10, color, glow }
+        );
+      } else {
+        bullets.push({
+          x: player.x - 2,
+          y: player.y - 26,
+          width: 4,
+          height: 16,
+          vx: 0,
+          speed: 10,
+          color,
+          glow
+        });
+      }
       playSound("shoot");
     }
 
@@ -285,6 +332,38 @@
         shape: createMeteorShape(),
         size: "large"
       });
+    }
+
+    function spawnPowerupOrb() {
+      const pool = [
+        { type: "triple", symbol: "M", color: "#e879f9", glow: "#c026d3", label: "MULTI-LASER!" },
+        { type: "rapid",  symbol: "R", color: "#38bdf8", glow: "#0284c7", label: "OVERDRIVE!" },
+        { type: "shield", symbol: "S", color: "#a855f7", glow: "#7e22ce", label: "SHIELD UP!" }
+      ];
+      if (lives < 3) {
+        pool.push({ type: "repair", symbol: "+", color: "#34d399", glow: "#059669", label: "+1 LIFE!" });
+      }
+
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      const radius = 16;
+
+      // Higher scores make orbs fall faster and zig-zag more
+      const fallSpeed = 2.0 + Math.min(2.2, score / 350);
+      const zigZagAmp = score >= 150 ? Math.min(2.6, 0.9 + score / 320) : 0;
+
+      powerups.push({
+        ...pick,
+        x: 44 + Math.random() * (canvas.width - 88),
+        y: -radius,
+        radius,
+        vy: fallSpeed,
+        waveAmp: zigZagAmp,
+        age: 0
+      });
+    }
+
+    function addFloatingText(text, x, y, color) {
+      floatingTexts.push({ text, x, y, color, life: 55, maxLife: 55 });
     }
 
     function spawnExplosion(x, y, color, count = 14) {
@@ -315,7 +394,6 @@
     function update() {
       frameCount++;
 
-      // Scroll stars faster during loading/title for hyper-speed feel
       const starMultiplier = gameState === "playing" ? 1 : 2.2;
       stars.forEach((s) => {
         s.y += s.speed * starMultiplier;
@@ -332,9 +410,14 @@
       });
       particles = particles.filter((p) => p.life > 0);
 
+      floatingTexts.forEach((ft) => {
+        ft.y -= 1.1;
+        ft.life--;
+      });
+      floatingTexts = floatingTexts.filter((ft) => ft.life > 0);
+
       if (shakeTimer > 0) shakeTimer--;
 
-      // Loading screen progress bar animation
       if (gameState === "loading") {
         loadProgress += 1.25;
         if (loadProgress >= 100) {
@@ -346,7 +429,18 @@
 
       if (gameState !== "playing") return;
 
+      playFrames++;
+      const elapsedSeconds = playFrames / 60;
+
+      // Spawn a Power-Up Orb every 7 seconds
+      if (elapsedSeconds >= nextPowerupTime) {
+        spawnPowerupOrb();
+        nextPowerupTime = elapsedSeconds + POWERUP_INTERVAL;
+      }
+
       if (player.invulnTimer > 0) player.invulnTimer--;
+      if (player.tripleTimer > 0) player.tripleTimer--;
+      if (player.rapidTimer > 0) player.rapidTimer--;
 
       if (keys["ArrowLeft"] || keys["KeyA"]) player.x -= player.speed;
       if (keys["ArrowRight"] || keys["KeyD"]) player.x += player.speed;
@@ -357,9 +451,43 @@
 
       if (keys["Space"] || leftClickFiring || touchActive) shoot();
 
-      bullets.forEach((b) => (b.y -= b.speed));
-      bullets = bullets.filter((b) => b.y + b.height > 0);
+      // Update lasers
+      bullets.forEach((b) => {
+        b.x += b.vx;
+        b.y -= b.speed;
+      });
+      bullets = bullets.filter((b) => b.y + b.height > 0 && b.x > -20 && b.x < canvas.width + 20);
 
+      // Update power-up orbs (lasers ignore orbs; player catches them)
+      for (let i = powerups.length - 1; i >= 0; i--) {
+        const orb = powerups[i];
+        orb.age++;
+        orb.y += orb.vy;
+        if (orb.waveAmp > 0) {
+          orb.x += Math.sin(orb.age * 0.08) * orb.waveAmp;
+          orb.x = Math.max(orb.radius + 8, Math.min(canvas.width - orb.radius - 8, orb.x));
+        }
+
+        const dist = Math.hypot(player.x - orb.x, player.y - orb.y);
+        if (dist < orb.radius + 20) {
+          powerups.splice(i, 1);
+          playSound("powerup");
+          spawnExplosion(orb.x, orb.y, orb.color, 18);
+          addFloatingText(orb.label, player.x, player.y - 34, orb.color);
+
+          if (orb.type === "triple") player.tripleTimer = TRIPLE_DURATION;
+          else if (orb.type === "rapid") player.rapidTimer = RAPID_DURATION;
+          else if (orb.type === "shield") player.shield = true;
+          else if (orb.type === "repair") lives = Math.min(3, lives + 1);
+          continue;
+        }
+
+        if (orb.y - orb.radius > canvas.height + 10) {
+          powerups.splice(i, 1);
+        }
+      }
+
+      // Spawn meteors
       const spawnInterval = Math.max(24, 60 - Math.floor(score / 150) * 4);
       spawnTimer++;
       if (spawnTimer >= spawnInterval) {
@@ -367,6 +495,7 @@
         spawnTimer = 0;
       }
 
+      // Update meteors
       meteors.forEach((m) => {
         m.x += m.vx;
         m.y += m.vy;
@@ -377,6 +506,7 @@
       });
       meteors = meteors.filter((m) => m.y - m.radius < canvas.height + 10);
 
+      // Meteor collisions
       for (let i = meteors.length - 1; i >= 0; i--) {
         const m = meteors[i];
         let hitByBullet = false;
@@ -413,14 +543,24 @@
           const playerDist = Math.hypot(player.x - m.x, player.y - m.y);
           if (playerDist < m.radius + 15) {
             meteors.splice(i, 1);
-            lives -= 1;
-            player.invulnTimer = 90;
-            shakeTimer = 14;
-            playSound("hit");
-            spawnExplosion(player.x, player.y, "#f43f5e", 22);
-            if (lives <= 0) {
-              updateHighScore();
-              gameState = "gameover";
+
+            if (player.shield) {
+              player.shield = false;
+              player.invulnTimer = 45;
+              shakeTimer = 8;
+              playSound("shieldBreak");
+              spawnExplosion(player.x, player.y, "#a855f7", 20);
+              addFloatingText("SHIELD BLOCKED!", player.x, player.y - 34, "#c084fc");
+            } else {
+              lives -= 1;
+              player.invulnTimer = 90;
+              shakeTimer = 14;
+              playSound("hit");
+              spawnExplosion(player.x, player.y, "#f43f5e", 22);
+              if (lives <= 0) {
+                updateHighScore();
+                gameState = "gameover";
+              }
             }
           }
         }
@@ -457,7 +597,7 @@
       ctx.closePath();
       ctx.fill();
 
-      // Purple wing trim & cockpit
+      // Purple cockpit
       ctx.fillStyle = "#a855f7";
       ctx.beginPath();
       ctx.moveTo(0, -11);
@@ -481,13 +621,11 @@
     function drawLoadingScreen() {
       drawPurpleNebulaGlow();
 
-      // Version tag
       ctx.fillStyle = "#e879f9";
       ctx.font = "bold 14px system-ui, sans-serif";
       ctx.textAlign = "left";
-      ctx.fillText("v2.0", 18, 28);
+      ctx.fillText("v2.1", 18, 28);
 
-      // LOADING... & Percentage
       ctx.fillStyle = "#f3e8ff";
       ctx.font = "bold 20px system-ui, sans-serif";
       ctx.textAlign = "left";
@@ -497,7 +635,6 @@
       ctx.textAlign = "right";
       ctx.fillText(`${Math.floor(loadProgress)}%`, canvas.width - 54, 275);
 
-      // Glowing purple progress bar container
       const barX = 54;
       const barY = 290;
       const barW = canvas.width - 108;
@@ -509,7 +646,6 @@
       ctx.shadowBlur = 12;
       ctx.strokeRect(barX, barY, barW, barH);
 
-      // Filled magenta-purple energy beam
       const fillW = (barW - 6) * (loadProgress / 100);
       const barGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
       barGrad.addColorStop(0, "#7e22ce");
@@ -518,11 +654,9 @@
       ctx.fillRect(barX + 3, barY + 3, Math.max(0, fillW), barH - 6);
       ctx.shadowBlur = 0;
 
-      // Mini fighter ship flying along the leading edge of the bar
       const shipX = barX + 12 + Math.max(0, fillW - 10);
       drawShip(shipX, barY + barH / 2, 0.72, Math.PI / 2);
 
-      // Tip box at bottom
       ctx.fillStyle = "#e879f9";
       ctx.font = "bold 18px system-ui, sans-serif";
       ctx.textAlign = "center";
@@ -536,7 +670,7 @@
     function drawTitleScreen() {
       drawPurpleNebulaGlow();
 
-      // Animated purple lightning arcs behind title
+      // Animated purple lightning arcs
       ctx.save();
       ctx.strokeStyle = `rgba(216, 180, 254, ${0.45 + Math.sin(frameCount * 0.25) * 0.35})`;
       ctx.shadowColor = "#d946ef";
@@ -554,7 +688,7 @@
       ctx.stroke();
       ctx.restore();
 
-      // Neon Purple Title: NEBULA STRIKER
+      // Title
       ctx.save();
       ctx.textAlign = "center";
       ctx.shadowColor = "#c026d3";
@@ -570,7 +704,7 @@
       ctx.strokeText("STRIKER", canvas.width / 2, 168);
       ctx.restore();
 
-      // Hyper-speed purple streaks behind hero ship
+      // Speed streaks behind hero ship
       const hoverY = 278 + Math.sin(frameCount * 0.08) * 7;
       ctx.save();
       ctx.strokeStyle = "rgba(217, 70, 239, 0.55)";
@@ -583,10 +717,9 @@
       }
       ctx.restore();
 
-      // Hero ship hovering in center
       drawShip(canvas.width / 2, hoverY, 1.55, 0);
 
-      // Flashing [ START GAME ] button
+      // Pulsing [ START GAME ] button
       const pulse = 0.75 + Math.sin(frameCount * 0.12) * 0.25;
       ctx.save();
       ctx.strokeStyle = `rgba(232, 121, 249, ${pulse})`;
@@ -604,7 +737,6 @@
       ctx.fillText("[ START GAME ]", canvas.width / 2, startBtn.y + 30);
       ctx.restore();
 
-      // Secondary Menu Option: HIGH SCORES
       ctx.fillStyle = "#d8b4fe";
       ctx.font = "bold 15px system-ui, sans-serif";
       ctx.textAlign = "center";
@@ -630,7 +762,6 @@
       ctx.textAlign = "right";
       ctx.fillText("PLAYER 1", canvas.width - 16, canvas.height - 15);
 
-      // High Scores Popup Modal
       if (showHighScoresModal) {
         ctx.fillStyle = "rgba(6, 2, 13, 0.88)";
         ctx.fillRect(40, 180, canvas.width - 80, 240);
@@ -653,6 +784,114 @@
       }
     }
 
+    function drawPowerupOrb(orb) {
+      const pulse = 1 + Math.sin(orb.age * 0.18) * 0.1;
+      ctx.save();
+      ctx.translate(orb.x, orb.y);
+      ctx.scale(pulse, pulse);
+
+      // Outer glowing halo
+      ctx.shadowColor = orb.glow;
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = orb.color;
+      ctx.globalAlpha = 0.28;
+      ctx.beginPath();
+      ctx.arc(0, 0, orb.radius + 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Solid glossy orb
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = orb.color;
+      ctx.beginPath();
+      ctx.arc(0, 0, orb.radius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp bright rim
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Center symbol
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#090314";
+      ctx.font = "900 15px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(orb.symbol, 0, 1);
+
+      ctx.restore();
+    }
+
+    // Horizontal countdown bars floating underneath the player ship
+    function drawShipPowerupBars() {
+      const activeBuffs = [];
+
+      if (player.tripleTimer > 0) {
+        activeBuffs.push({
+          label: "M",
+          ratio: player.tripleTimer / TRIPLE_DURATION,
+          timer: player.tripleTimer,
+          color: "#e879f9",
+          glow: "#c026d3"
+        });
+      }
+
+      if (player.rapidTimer > 0) {
+        activeBuffs.push({
+          label: "R",
+          ratio: player.rapidTimer / RAPID_DURATION,
+          timer: player.rapidTimer,
+          color: "#38bdf8",
+          glow: "#0284c7"
+        });
+      }
+
+      if (activeBuffs.length === 0) return;
+
+      const barW = 48;
+      const barH = 5;
+      const totalW = barW + 46;
+      const centerX = Math.max(totalW / 2 + 8, Math.min(canvas.width - totalW / 2 - 8, player.x));
+
+      activeBuffs.forEach((buff, index) => {
+        // Blink during the final 1.5 seconds as an expiration warning
+        if (buff.timer < 90 && Math.floor(buff.timer / 6) % 2 === 0) return;
+
+        const y = player.y + 40 + index * 13;
+        const barX = centerX - barW / 2;
+        const secs = (buff.timer / 60).toFixed(1) + "s";
+
+        ctx.save();
+        // Power-up letter on the left
+        ctx.fillStyle = buff.color;
+        ctx.font = "bold 10px system-ui, sans-serif";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(buff.label, barX - 5, y + barH / 2);
+
+        // Dark track behind bar
+        ctx.fillStyle = "rgba(15, 5, 30, 0.85)";
+        ctx.fillRect(barX, y, barW, barH);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(barX, y, barW, barH);
+
+        // Glowing fill bar
+        ctx.shadowColor = buff.glow;
+        ctx.shadowBlur = 8;
+        ctx.fillStyle = buff.color;
+        ctx.fillRect(barX, y, barW * buff.ratio, barH);
+        ctx.shadowBlur = 0;
+
+        // Remaining seconds on the right
+        ctx.fillStyle = "#f3e8ff";
+        ctx.font = "bold 10px system-ui, sans-serif";
+        ctx.textAlign = "left";
+        ctx.fillText(secs, barX + barW + 5, y + barH / 2);
+        ctx.restore();
+      });
+    }
+
     // 7. Main Draw Loop
     function draw() {
       ctx.save();
@@ -663,7 +902,6 @@
         ctx.translate((Math.random() - 0.5) * mag * 2, (Math.random() - 0.5) * mag * 2);
       }
 
-      // Draw scrolling stars across all states
       stars.forEach((s) => {
         ctx.globalAlpha = s.alpha;
         ctx.fillStyle = s.color;
@@ -683,7 +921,7 @@
         return;
       }
 
-      // Gameplay & Game Over rendering
+      // Particles
       particles.forEach((p) => {
         ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
         ctx.fillStyle = p.color;
@@ -691,14 +929,19 @@
       });
       ctx.globalAlpha = 1;
 
-      // Glowing magenta-purple lasers
-      ctx.shadowColor = "#d946ef";
-      ctx.shadowBlur = 12;
-      ctx.fillStyle = "#f0abfc";
-      bullets.forEach((b) => ctx.fillRect(b.x, b.y, b.width, b.height));
+      // Power-up Orbs
+      powerups.forEach(drawPowerupOrb);
+
+      // Lasers
+      bullets.forEach((b) => {
+        ctx.shadowColor = b.glow;
+        ctx.shadowBlur = 12;
+        ctx.fillStyle = b.color;
+        ctx.fillRect(b.x, b.y, b.width, b.height);
+      });
       ctx.shadowBlur = 0;
 
-      // Jagged meteors
+      // Meteors
       meteors.forEach((m) => {
         ctx.save();
         ctx.translate(m.x, m.y);
@@ -721,11 +964,39 @@
         ctx.restore();
       });
 
-      // Player ship
+      // Player ship + Violet Energy Shield ring
       const showShip = gameState === "playing" && (player.invulnTimer === 0 || Math.floor(player.invulnTimer / 5) % 2 === 0);
       if (showShip) {
         drawShip(player.x, player.y, 1, 0);
+
+        if (player.shield) {
+          ctx.save();
+          ctx.strokeStyle = "#c084fc";
+          ctx.shadowColor = "#a855f7";
+          ctx.shadowBlur = 16;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(player.x, player.y, 28 + Math.sin(frameCount * 0.15) * 2, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
+
+      // Horizontal power-up bars underneath the ship
+      if (gameState === "playing") {
+        drawShipPowerupBars();
+      }
+
+      // Floating pickup announcements
+      floatingTexts.forEach((ft) => {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, ft.life / ft.maxLife);
+        ctx.fillStyle = ft.color;
+        ctx.font = "bold 15px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(ft.text, ft.x, ft.y);
+        ctx.restore();
+      });
 
       ctx.restore();
 
@@ -744,10 +1015,18 @@
       ctx.textAlign = "right";
       ctx.fillText("♥ ".repeat(Math.max(0, lives)).trim(), canvas.width - 16, 28);
 
+      // Live run timer top-right below hearts
+      const totalSec = Math.floor(playFrames / 60);
+      const mins = String(Math.floor(totalSec / 60)).padStart(2, "0");
+      const secs = String(totalSec % 60).padStart(2, "0");
+      ctx.fillStyle = "#c084fc";
+      ctx.font = "13px system-ui, sans-serif";
+      ctx.fillText(`${mins}:${secs}`, canvas.width - 16, 48);
+
       ctx.fillStyle = "rgba(216, 180, 254, 0.65)";
       ctx.font = "12px system-ui, sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("Move: Mouse / A-D   •   Shoot: Left-Click / Space", canvas.width / 2, canvas.height - 12);
+      ctx.fillText("Move: Mouse / A-D   •   Shoot: Left-Click / Space", canvas.width / 2, canvas.height - 10);
 
       // Game Over Overlay
       if (gameState === "gameover") {
